@@ -150,7 +150,8 @@ ECS_STRUCT(SpotLight, {
                          *   a light shrinks below it when the atlas is full */
 });
 
-/** Hemisphere ambient light of the scene the entity is in, blended by the surface normal.
+/** Hemisphere ambient light of the scene the entity is in, blended by the surface normal. On a
+ * Sector (scene.h) it is the ambient of that sector alone.
  *
  * The colors are irradiance over pi, so a white surface reflects them at its base color: sky
  * times intensity is the ambient a surface facing up gets, as from a uniform sky of that color.
@@ -183,6 +184,14 @@ ECS_STRUCT(ShadowAtlas, {
 
 /** Baked indirect lighting of a scene, placed on a Scene root or as a singleton for the default
  * scene. Adding it adds LightBakeStatus.
+ *
+ * On an entity with a Sector that a mover (DynamicTransform) carries it bakes a grid of the
+ * sector in the frame of the mover instead, which keeps its light while the mover moves and
+ * turns: only the shapes and the point and spot lights the mover carries are baked into it.
+ *
+ * Light that comes in through the portals of such a sector, the sun and the sky among it, is not
+ * baked: it stays dynamic (SectorLight.sun and the lights through portals), and the grid blends
+ * with the light beyond each portal over a probe spacing across it.
  *
  * A bake is bounces + 1 passes. A change of static shapes or lights rebakes the probes it can
  * reach; dynamic shapes rebake none. A capture_size outside 1 to 256 or bounces outside 0 to 16
@@ -223,6 +232,8 @@ ECS_STRUCT(LightBakeStatus, {
     bool held;           /**< Work is left but LightBake.compute is false, so nothing new is
                           *   captured until it is true again */
     char *error;         /**< Why nothing is baked, such as an invalid setting, NULL for none */
+    int32_t captures;    /**< Probe captures reported since the volume was created, which stays
+                          *   the same while nothing rebakes */
 });
 
 /** Keeps a static shape out of the bake captures */
@@ -273,6 +284,8 @@ ECS_STRUCT(ReflectionBakeStatus, {
     bool converged;       /**< Every resident probe is captured and nothing is queued */
     char *error;          /**< Why nothing is captured, such as an invalid setting, NULL for
                            *   none */
+    int32_t captures;     /**< Captures the backend reported since the ReflectionBake was
+                           *   added, which stays the same while nothing recaptures */
 });
 
 /** Reflection probe of the scene with ReflectionBake the entity is in, placed by the world
@@ -280,6 +293,9 @@ ECS_STRUCT(ReflectionBakeStatus, {
  *
  * Its boxes are centered on the entity and oriented by its rotation. Where probes overlap,
  * higher priority probes are blended first and cover lower ones; the scene probe is below all.
+ *
+ * A probe that a mover (DynamicTransform) carries captures what the mover carries along its own
+ * axes, without the directional lights, and keeps that capture while the mover moves and turns.
  */
 ECS_STRUCT(ReflectionProbe, {
     vec3 extent;          /**< Half size of the influence box, default {5, 5, 5} */
@@ -312,6 +328,7 @@ ECS_STRUCT(ReflectionProbe, {
  * - Only the BOX_PLANAR_REFLECTION_MAX nearest planes of a view render, a plane unbounded for
  *   these tests; probe, reflection and bake captures and orthographic views render none. Where
  *   the image shows nothing or a view renders no image of the plane, the probes reflect.
+ * - An eye under a Water sees the image past the critical angle only, faded by the body.
  * - Without such a MeshShader the shape draws as without the component and no reflection
  *   pass runs. 2D shapes and text ignore it.
  * - It draws the opaque, alpha tested and blended meshes, the sky and the particles, not the
@@ -343,6 +360,8 @@ ECS_STRUCT(PlanarReflection, {
     float distortion;     /**< Screen space offset of the reflection lookup by the normal mapped
                            *   normal, as a fraction of the image height, default 0.02; 0 is a
                            *   perfect mirror */
+    bool double_sided;    /**< Also mirrors to a camera behind the plane, what is there: for the
+                           *   surface of a Water that is seen from below too */
 });
 
 /** Shape of the fog of a FogVolume in its box */

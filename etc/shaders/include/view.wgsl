@@ -8,21 +8,29 @@
 struct HeightFog {
     // rgb: linear fog color, a: density
     color: vec4f,
-    // falloff, base height, max opacity, 1 when lit
+    // falloff, or for a Water the time of its water line, base height, max opacity, 1 when lit
     params: vec4f,
     // xyz: direction toward the sun, w: 1 when the scene has one
     sun: vec4f,
     // rgb: sun radiance times its inscatter
     sun_color: vec4f,
-    // rgb: ambient light times its inscatter
+    // rgb: ambient light times its inscatter, or the light of the room of a Water (mode.w)
     ambient: vec4f,
     // 1 when the color comes from the atmosphere, phase g, sun and ambient inscatter
     atmos: vec4f,
-    // x: the fragments that fog themselves (HEIGHT_FOG_ALL, HEIGHT_FOG_BLENDED), 0 without a fog
+    // x: the fragments that fog themselves (HEIGHT_FOG_ALL, HEIGHT_FOG_BLENDED), 0 without a fog,
+    // y: 1 for the body of the Water the near plane reaches under, of one density up to the base
+    // height, 2 in the mirror of its surface, z: 1 for an eye in a sector, which sees that body
+    // through its windows, w: 1 for the body of a Water in a room
     mode: vec4u,
     // The ambient (xy) and the glow toward the main light (zw) of the sky a fog colored by the
     // atmosphere takes, the RGBA16F texels of its fog color, copied in by the view
     sky: vec4u,
+    // The WaterCaustics of the Water of mode.y: the offset of its water frame in cells (xy), 1 over
+    // its scale (z) and its phase (w)
+    caustics: vec4f,
+    // Their strength, 0 without any, their depth and the sector of the Water, 0 for the outdoors
+    caustics_reach: vec4f,
 };
 
 struct View {
@@ -58,7 +66,8 @@ struct View {
     // x: cascades, 0 without shadows, y: width of the tent filter in texels
     shadow_config: vec4u,
     // x: reflection probes the view samples, 0 for none; the scene probe is the last of them when
-    // there are more than the clusters list (grid.w); y: 1 when the view ignores tints
+    // there are more than the clusters list (grid.w); y: 1 when the view ignores tints; w: 1 when
+    // the view renders into the texture of a Surface
     reflection: vec4u,
     // Aerial perspective: x km per world unit, y the inverse of the distance in km the volume
     // reaches, z its slices, w 1 when the view applies it
@@ -132,6 +141,13 @@ struct View {
     // x: view depth of the near plane of the grid, y: of its far end, z: 1 for an orthographic
     // camera, w: unused
     fog_range: vec4f,
+    // How its 2D shapes show their colors (shape2d.wgsl): x the exposure scale of the view, y
+    // its tone map operator (tonemap_curve.wgsl), z 1 when the view scales or tone maps its
+    // image, so a 2D color is a display value taken back to HDR, and 0 when it is HDR as it is
+    display: vec4f,
+    // World plane the water of the view draws on the non negative side of, all zero for none:
+    // the opening between an indoor sector and the outdoors the eye stands in, facing the outdoors
+    water_clip: vec4f,
     // Dot with a world position gives the view depth the shadows fade and end by (shadow_params),
     // in the camera the view culls with
     shadow_plane: vec4f,
@@ -140,8 +156,16 @@ struct View {
     ground: vec4f,
     // x: local height of world height 0, the ground outside the ground map; y, z, w: unused
     ground_plane: vec4f,
+    // Its near clip in framebuffer space: dot with a fragment position is negative on the side the
+    // view does not draw, all zero for none
+    cut: vec4f,
     height_fog: HeightFog,
 };
+
+// Whether a fragment lies on the side of the near clip of the view it does not draw.
+fn view_cut(pos: vec4f) -> bool {
+    return dot(view.cut, vec4f(pos.xyz, 1.0)) < 0.0;
+}
 
 // World position of a uv of the image, (0, 0) at its top left, at a clip depth.
 fn view_world(uv: vec2f, depth: f32) -> vec3f {

@@ -9,6 +9,7 @@
 #include "packet_effect.h"
 #include "packet_light.h"
 #include "packet_material.h"
+#include "packet_portal.h"
 #include "packet_probe.h"
 #include "packet_terrain.h"
 #include "packet_texture_graph.h"
@@ -69,6 +70,14 @@ static const box_render_packet_vec_t box_render_packet_vecs[BOX_RENDER_PACKET_VE
     BOX_RENDER_PACKET_VEC(grasses, box_render_grass_t),
     BOX_RENDER_PACKET_VEC(debug_boxes, box_render_debug_box_t),
     BOX_RENDER_PACKET_VEC(debug_poses, mat4),
+    BOX_RENDER_PACKET_VEC(portal_debug_boxes, box_render_debug_box_t),
+    BOX_RENDER_PACKET_VEC(portal_debug_poses, mat4),
+    BOX_RENDER_PACKET_VEC(portals, vec4),
+    BOX_RENDER_PACKET_VEC(sectors, vec4),
+    BOX_RENDER_PACKET_VEC(sunlit, bool),
+    BOX_RENDER_PACKET_VEC(portal_marks, box_render_portal_mark_t),
+    BOX_RENDER_PACKET_VEC(portal_mark_verts, vec4),
+    BOX_RENDER_PACKET_VEC(portal_regions, box_render_portal_region_t),
     BOX_RENDER_PACKET_VEC(transitions, box_render_transition_record_t),
     BOX_RENDER_PACKET_VEC(progress, box_render_progress_t),
     BOX_RENDER_PACKET_VEC(redraw_changed, ecs_entity_t),

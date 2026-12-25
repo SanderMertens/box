@@ -18,6 +18,7 @@
 #include "packet_material.h"
 #include "gpu_shadow.h"
 #include "shadows.h"
+#include "../portal/portal.h"
 #include <stdlib.h>
 
 #ifdef BOX_RENDER_WGPU
@@ -206,6 +207,72 @@ static bool box_gpu_cull_outside(
         result = w > 0.0f && front > b->radius * size[2] &&
             2.0f * b->radius * size[0] < size[1] * front;
     }
+
+done:
+    return result;
+}
+
+/** Check whether the portal block of a frustum sees no sector that owns a batch, so the frustum
+ * can skip the batch as a whole, as a Sector that is not seen costs nothing. A portal owner is
+ * seen when either of its sectors is (box_portal_block_sees).
+ *
+ * A batch without bounds tests a huge box, so it is skipped only when its sectors have no entry.
+ * The box is finite, as 0 times infinity in the plane test is not a number.
+ *
+ * @param b The batch
+ * @param f The frustum
+ * @return Whether the frustum sees no sector of the batch, false for a frustum without a portal
+ * block, a batch every block sees or a batch of one view
+ */
+static bool box_gpu_cull_unseen(
+    const box_render_batch_t *b,
+    const box_gpu_cull_desc_t *f)
+{
+    static const float huge_min[3] = { -1e30f, -1e30f, -1e30f };
+    static const float huge_max[3] = { 1e30f, 1e30f, 1e30f };
+    bool result = false;
+    if (!f->portals || f->portal_count <= 0 || b->sector == 0 || b->view != -1) {
+        goto done;
+    }
+
+    const float *min = b->bounds ? b->min : huge_min;
+    const float *max = b->bounds ? b->max : huge_max;
+    result = !box_portal_block_sees(f->portals, b->sector, min, max);
+
+done:
+    return result;
+}
+
+/** Check whether a sector of an owner code is lit by the sun of a cascade or by the light of a
+ * shadow tile: true for the outdoors, for no sector and for a sector the flags do not hold.
+ *
+ * @param f The frustum, with its sunlit flags
+ * @param code A sector index plus one, 0 for none
+ * @return Whether the sector is lit
+ */
+static bool box_gpu_cull_sunlit(
+    const box_gpu_cull_desc_t *f,
+    uint32_t code)
+{
+    int32_t sector = (int32_t)code - 1;
+
+    return sector < 0 || sector >= f->sunlit_count || f->sunlit[sector];
+}
+
+bool box_gpu_cull_sunless(
+    const box_render_batch_t *b,
+    const box_gpu_cull_desc_t *f)
+{
+    uint32_t front = b->sector % BOX_SECTOR_OWNER_SECOND;
+    uint32_t back = b->sector / BOX_SECTOR_OWNER_SECOND;
+    bool result = false;
+    if (!f->sunlit || b->sector == 0 || b->view != -1 ||
+        (b->sector == BOX_SECTOR_OWNER_OUTDOORS && !f->apart))
+    {
+        goto done;
+    }
+
+    result = !box_gpu_cull_sunlit(f, front) && (!back || !box_gpu_cull_sunlit(f, back));
 
 done:
     return result;
@@ -555,6 +622,7 @@ static uint32_t box_gpu_cull_job(
     job->history = history;
     job->mask = mask;
     job->fixture = b->fixture ? 1u : 0u;
+    job->range[3] = (float)b->sector;
     if (b->wind) {
         float reach = b->wind_reach > 0.0f ? b->wind_reach : 0.0f;
         ecs_os_memcpy(&job->reach, &reach, ECS_SIZEOF(float));
@@ -752,17 +820,19 @@ done:
 }
 
 /** Add the arguments of a draw of a mesh before culling: its indices, no instances, the first
- * index and vertex of the mesh in its page, the first instance of its visible entries and the
- * surface asset base of the mesh.
+ * index and vertex of the mesh in its page, the first instance of its visible entries, the
+ * surface asset base of the mesh and the owner code of the batch.
  *
  * @param gpu The backend
  * @param m The mesh
  * @param first First visible entry of the draw
+ * @param owner Owner code of the batch (box_render_batch_t.sector)
  */
 static void box_gpu_cull_args_add(
     box_gpu_t *gpu,
     const box_gpu_mesh_t *m,
-    uint32_t first)
+    uint32_t first,
+    uint32_t owner)
 {
     uint32_t *args = ecs_vec_grow_t(NULL, &gpu->cull->arg_data, uint32_t, BOX_GPU_DRAW_ARGS);
     args[0] = m->index_count;
@@ -771,6 +841,7 @@ static void box_gpu_cull_args_add(
     args[3] = m->base_vertex;
     args[4] = gpu->first_instance ? first : 0;
     args[BOX_GPU_DRAW_ASSETS] = m->asset_base;
+    args[BOX_GPU_DRAW_OWNER] = owner;
 }
 
 /** Add the draws of a batch to some of the frustums of the group being added that draw it,
@@ -861,7 +932,7 @@ static void box_gpu_cull_batch_part(
         pg->used += range->count * (twice ? 2u : 1u);
         for (i = 0; i < (twice ? 2 : 1); i ++) {
             box_gpu_cull_args_add(gpu, level ? r->level_meshes[level] : r->geometry,
-                d->base + (uint32_t)i * d->count);
+                d->base + (uint32_t)i * d->count, b->sector);
             if (b->terrain_grid) {
                 uint32_t *args = ecs_vec_first(&c->arg_data);
                 args[(d->args + i) * BOX_GPU_DRAW_ARGS + BOX_GPU_DRAW_ASSETS] = r->mesh->asset_base;
@@ -891,7 +962,7 @@ static void box_gpu_cull_batch_part(
                             (uint32_t)l * d->count;
                     }
 
-                    box_gpu_cull_args_add(gpu, r->level_meshes[l], run);
+                    box_gpu_cull_args_add(gpu, r->level_meshes[l], run, b->sector);
                 }
             }
 
@@ -1293,7 +1364,8 @@ static int32_t box_gpu_cull_runs(
 }
 
 /** Find the frustums of a cull group that draw each batch of the packet (box_gpu_cull_t.masks)
- * and those that skip it by its bounds (skips), and count the draws of each frustum.
+ * and those that skip it by its bounds or its sectors (skips), and count the draws of each
+ * frustum. One that sees none of its sectors runs no job for it, with a history or without.
  *
  * @param gpu The backend
  * @param packet The packet
@@ -1342,11 +1414,16 @@ static void box_gpu_cull_group_masks(
     uint32_t *skips = ecs_vec_first(&c->skips);
     for (i = 0; i < batches; i ++) {
         const box_render_batch_t *b = ecs_vec_get_t(&packet->batches, box_render_batch_t, i);
-        uint32_t mask = 0, skip = 0;
+        uint32_t mask = 0, skip = 0, unseen = 0;
         for (f = 0; f < count; f ++) {
             if (box_gpu_cull_wants(gpu, b, scene, &frustums[f])) {
                 mask |= 1u << f;
-                if (box_gpu_cull_outside(b, &frustums[f])) {
+                if (box_gpu_cull_unseen(b, &frustums[f]) ||
+                    box_gpu_cull_sunless(b, &frustums[f]))
+                {
+                    skip |= 1u << f;
+                    unseen |= 1u << f;
+                } else if (box_gpu_cull_outside(b, &frustums[f])) {
                     skip |= 1u << f;
                 }
             }
@@ -1364,7 +1441,7 @@ static void box_gpu_cull_group_masks(
             }
 
             skipped[f] ++;
-            if (f != hist || (outside && outside[i])) {
+            if (f != hist || ((unseen >> f) & 1u) || (outside && outside[i])) {
                 mask &= ~(1u << f);
                 untested[f] += (int32_t)b->instance_count;
             }
@@ -1388,6 +1465,54 @@ static void box_gpu_cull_group_masks(
             counts[f] += (int32_t)((masks[runs[i].batch] >> f) & 1u);
         }
     }
+}
+
+void box_gpu_cull_portals(
+    box_gpu_cull_t *c,
+    const box_gpu_cull_desc_t *frustums,
+    int32_t count,
+    uint32_t offset,
+    box_gpu_cull_frustum_t *block)
+{
+    uint32_t used = 1;
+    int32_t f;
+    for (f = 0; f < count; f ++) {
+        const box_gpu_cull_desc_t *fd = &frustums[f];
+        if (!fd->portals || used + (uint32_t)fd->portal_count > BOX_GPU_CULL_PORTALS) {
+            continue;
+        }
+
+        vec4 *data = (vec4*)ecs_vec_get_t(&c->uniform_data, uint8_t, (int32_t)offset);
+        ecs_os_memcpy_n(&data[used], fd->portals, vec4, fd->portal_count);
+        block[f].flags[3] = used;
+        used += (uint32_t)fd->portal_count;
+    }
+}
+
+/** Reserve the uniform data of the portal visibility blocks of a cull group.
+ *
+ * @param c The cull state
+ * @param frustums The frustums
+ * @param count Frustums
+ * @return Byte offset of the blocks in the uniform data, 0 when no frustum has one
+ */
+static uint32_t box_gpu_cull_portals_reserve(
+    box_gpu_cull_t *c,
+    const box_gpu_cull_desc_t *frustums,
+    int32_t count)
+{
+    uint32_t result = 0;
+    int32_t f;
+    for (f = 0; f < count; f ++) {
+        if (frustums[f].portals) {
+            result = (uint32_t)ecs_vec_count(&c->uniform_data);
+            ecs_os_memset(ecs_vec_grow_t(NULL, &c->uniform_data, uint8_t,
+                (int32_t)BOX_GPU_CULL_PORTALS_SIZE), 0, (ecs_size_t)BOX_GPU_CULL_PORTALS_SIZE);
+            break;
+        }
+    }
+
+    return result;
 }
 
 void box_gpu_cull_group_frustums(
@@ -1468,9 +1593,9 @@ static void box_gpu_cull_unready(
  * by pipeline state and material group within their phase (box_gpu_cull_sort_cmp), an ordered
  * batch is a draw per run of it in the runs of the scene, the rest keep packet order.
  *
- * A batch is one job with the mask of the frustums that draw it, less those that skip it by
- * its bounds (box_gpu_cull_outside) but for the one with a history, so the history is written
- * as without the bounds. Each keeps a draw that skips, so its passes still request the batch.
+ * A batch is one job for the frustums that draw it, less those that see none of its sectors
+ * (box_gpu_cull_unseen) and those outside its bounds (box_gpu_cull_outside) but the one with a
+ * history, which writes it as without bounds. Each keeps a draw that skips, for its pipelines.
  *
  * @param gpu The backend
  * @param packet The packet
@@ -1545,6 +1670,8 @@ static void box_gpu_cull_group_add(
         total += counts[f];
     }
 
+    g->portals = box_gpu_cull_portals_reserve(c, frustums, count);
+    box_gpu_cull_portals(c, frustums, count, g->portals, block);
     g->frustums = box_gpu_cull_uniform(c, block, (uint32_t)sizeof(block));
     uint32_t *masks = ecs_vec_first(&c->masks);
     uint32_t *skips = ecs_vec_first(&c->skips);

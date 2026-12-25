@@ -15,6 +15,7 @@
 #include "shadows.h"
 #include "transitions.h"
 #include "captures.h"
+#include "portals.h"
 #include "textures.h"
 #include "packet_light.h"
 #include "packet_material.h"
@@ -253,6 +254,16 @@ static uint32_t box_render_view_features(
     return result;
 }
 
+void box_render_view_light(
+    const ecs_world_t *world,
+    box_render_view_t *v,
+    const LightSettings *lighting)
+{
+    v->features = box_render_view_features(world, v->scene, lighting);
+    v->light_settings = *lighting;
+    v->light_settings.scene = lighting->scene ? lighting->scene : v->scene;
+}
+
 void box_render_handles_init(
     box_render_handles_t *h,
     uint32_t first)
@@ -297,7 +308,10 @@ void box_render_view_init(
 {
     ecs_os_memset_t(v, 0, box_render_view_t);
     v->view = e;
+    v->key = e;
+    v->region_end = 1;
     v->scene = scene;
+    v->place = scene;
     v->scene_features = box_render_scene_features(world, scene);
     int32_t i, count;
     const box_render_variant_t *variants = box_render_variants_of(world, scene, &count);
@@ -311,7 +325,7 @@ void box_render_view_init(
     }
 
     v->shader_count = i;
-    v->features = box_render_view_features(world, scene, view ? &view->lighting : NULL);
+    v->features = box_render_view_features(world, scene, NULL);
     v->light_settings.scene = scene;
     if (!view) {
         v->cull.enabled = true;
@@ -322,8 +336,7 @@ void box_render_view_init(
     v->order = view->order;
     v->clear = view->clear;
     v->debug = view->debug;
-    v->light_settings = view->lighting;
-    v->light_settings.scene = view->lighting.scene ? view->lighting.scene : scene;
+    box_render_view_light(world, v, &view->lighting);
     v->shadow_settings = view->shadows;
     box_render_lod_settings(&view->lod, &v->lod);
     v->cull.enabled = view->culling.enabled;
@@ -546,6 +559,7 @@ static void BoxRenderExtractViews(
             box_render_view_compare);
     }
 
+    box_render_portals(it->world, it->stage, p);
     box_render_debug_bvh(it->world, p);
 }
 
@@ -634,6 +648,7 @@ void BoxRenderImport(
     ECS_IMPORT(world, BoxTerrain);
     ECS_IMPORT(world, BoxTiles);
     ECS_IMPORT(world, BoxLight);
+    ECS_IMPORT(world, BoxPortal);
     ECS_IMPORT(world, BoxEffects);
     ECS_IMPORT(world, BoxText);
     ECS_IMPORT(world, BoxLayout);
@@ -738,6 +753,7 @@ void BoxRenderImport(
     });
 
     box_render_effects_init(world);
+    box_render_water_below_init(world);
     box_render_atmosphere_views_init(world);
     box_render_environment_init(world);
     box_render_environment_image_init(world);

@@ -14,6 +14,7 @@
 #include "gpu.h"
 #include "packet_atmosphere.h"
 #include "gpu_atmosphere.h"
+#include "gpu_portal_stencil.h"
 
 #ifdef BOX_RENDER_WGPU
 
@@ -99,6 +100,7 @@ static WGPURenderPipeline box_gpu_star_pipeline(
 
     return box_gpu_pipeline_set_get(gpu, &f->pipelines, 0, &(box_gpu_pass_desc_t){
         .shader = BOX_RENDER_SHADER_STAR_FIELD,
+        .portal = true,
         .groups = f->pipeline_layout,
         .format = format,
         .blend = &box_gpu_blend_add,

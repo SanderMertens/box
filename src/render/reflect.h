@@ -29,7 +29,8 @@ typedef struct box_render_reflection_probe_t {
     float center[3];        /**< World center of the influence and projection boxes */
     float blend;            /**< Distance inside the influence box over which it fades out */
     float axes[3][4];       /**< World directions of the local x, y and z axes, unit length, w
-                             *   unused */
+                             *   of the first 0 when the probe shows the place of the outdoors
+                             *   (box_portal_place), else its sector, index plus one */
     float extent[3];        /**< Half size of the influence box */
     int32_t priority;       /**< ReflectionProbe.priority, INT32_MIN for the scene probe */
     float projection[3];    /**< Half size of the projection box, zero for no box projection */
@@ -41,7 +42,8 @@ typedef struct box_render_reflection_probe_t {
     uint32_t previous;      /**< Slot of the previous capture of the scene probe that fades out
                              *   after it followed the focus, valid while fade is above 0 */
     float fade;             /**< Weight of the previous capture, 1 to 0, 0 for none */
-    uint32_t pad;           /**< Unused */
+    uint32_t local;         /**< 1 when the cubemap of the slot looks along axes, as for a probe
+                             *   a mover carries, 0 along the world axes */
 } box_render_reflection_probe_t;
 
 /** A probe of a scene */
@@ -56,6 +58,13 @@ typedef struct box_reflect_probe_t {
     uint32_t ticket;        /**< Ticket of the capture in flight */
     int32_t packet;         /**< Packet of the capture in flight, as RenderStatus.submitted after
                              *   it, 0 for none */
+    int32_t sector;         /**< Index of the sector the probe is in, 0 for the outdoors, -1 when
+                             *   the scene has no sectors */
+    bool placed;            /**< It shows the place of the outdoors */
+    uint32_t place;         /**< Key of the place it shows (box_render_place_t.key) */
+    ecs_entity_t mover;     /**< Mover that carries the probe, 0 for none */
+    box_render_reflection_probe_t local; /**< Boxes and capture point of a probe a mover
+                             *   carries in the frame of the mover, which keeps its capture */
 } box_reflect_probe_t;
 
 /** The probes of one scene with ReflectionBake */
@@ -95,6 +104,10 @@ typedef struct box_reflect_scene_t {
     vec3 max;               /**< Maximum corner of the static bounds of the scene */
     uint32_t volume;        /**< Probe volume a view of the scene samples, 0 for none */
     uint32_t volume_buffer; /**< Probe buffer of that volume the views show */
+    uint32_t sector_volume; /**< Sector grid a view of the scene samples, 0 for none */
+    uint32_t sector_volume_buffer; /**< Probe buffer of that grid the views show */
+    int32_t captures;       /**< Captures the backend reported since the scene got its
+                             *   ReflectionBake */
     box_bake_light_record_t record; /**< Lights of the views when the scene was last viewed */
     bool env_known;         /**< env_was_handle and env_was_content hold those of a frame */
     uint32_t env_was_handle; /**< env_handle when the probes were last invalidated */

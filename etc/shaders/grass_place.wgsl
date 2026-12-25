@@ -592,7 +592,10 @@ fn generate(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     let b0 = first >> vec2u(k);
     let span = ((end - vec2i(1)) >> vec2u(k)) - b0 + vec2i(1);
     let lo = grass_frame.corner.xy + vec2f(patch_at - grass_frame.window.xy) * GRASS_PATCH;
+    // Zeroed here rather than trusting the zero initialization of workgroup memory, which this
+    // backend does not always do
     if (local == 0u) {
+        atomicStore(&build_count, 0u);
         atomicStore(&build_low, 0x7fffffff);
         atomicStore(&build_high, -0x7fffffff);
         if (wg.y == 0u) {

@@ -11,6 +11,8 @@
  */
 
 #include "controllers.h"
+#include "move_sector.h"
+#include "../spatial/spatial.h"
 #include "../terrain/terrain.h"
 #include <math.h>
 
@@ -50,6 +52,15 @@
 /** Contact normals a move keeps to clip the velocity with */
 #define BOX_MOVE_NORMALS (8)
 
+/** Depth the drop of a step sinks into the shape it lands on, so the push finds the contact */
+#define BOX_MOVE_SINK (1e-3f)
+
+/** Points under the footprint of a body that search the floor: the centre and four on the rim */
+#define BOX_MOVE_FEET (5)
+
+/** Distance of the rim points of the footprint from the centre, as a fraction of the radius */
+#define BOX_MOVE_RIM (0.7f)
+
 /** Distance around a resting body within which a mover makes it move again */
 #define BOX_MOVE_REST_PAD (0.5f)
 
@@ -87,12 +98,16 @@ typedef struct box_move_t {
     vec3 normals[BOX_MOVE_NORMALS];    /**< Normals of the contacts */
     int32_t normal_count;              /**< Normals kept */
     bool ground;                       /**< A contact was walkable */
+    ecs_entity_t ground_shape;         /**< Shape of the last walkable contact, 0 for a terrain */
     bool wall;                         /**< A contact was too steep to stand on */
     bool support;                      /**< Rest on edges as well, the drop of a step */
     vec3 back;                         /**< Unit way back along the motion, zero for none */
     box_terrain_sampler_t terrains[BOX_MOVE_TERRAINS]; /**< Samplers of the terrains of the
                                         *   scene */
+    ecs_entity_t terrain_ids[BOX_MOVE_TERRAINS]; /**< The terrains of the samplers, that the
+                                         *   sector of the body owns */
     int32_t terrain_count;             /**< Terrains in terrains */
+    box_sector_scope_t sector;         /**< Sector the body moves in, which owns what it hits */
 } box_move_t;
 
 /** Context of a ray that searches the ground below a body */
@@ -195,7 +210,8 @@ static bool box_move_gather(
         world_max[i] = nextafterf(world_max[i], INFINITY);
     }
 
-    count = box_spatial_overlap_shapes(m->world, m->body->scene, world_min, world_max, found);
+    count = box_spatial_overlap_shapes(m->world, m->body->scene, world_min, world_max,
+        &m->sector, found);
     if (count > crowd) {
         goto done;
     }
@@ -209,7 +225,9 @@ static bool box_move_gather(
     for (i = 0; i < count; i ++) {
         const box_spatial_shape_t *shape = ecs_vec_get_t(found, box_spatial_shape_t, i);
         box_move_shape_t s;
-        if (shape->owner && shape->owner == m->body->entity) {
+        if ((shape->owner && shape->owner == m->body->entity) ||
+            !box_collider_solid(m->world, shape->entity))
+        {
             continue;
         }
 
@@ -225,6 +243,31 @@ static bool box_move_gather(
     result = true;
 
 done:
+    return result;
+}
+/** Find the terrains of the scene of a body that its sector owns.
+ *
+ * @param world The world
+ * @param body The body
+ * @param sector The sector of the body
+ * @param out Receives at most BOX_MOVE_TERRAINS terrains
+ * @return Terrains written
+ */
+static int32_t box_move_terrains(
+    ecs_world_t *world,
+    const box_controller_body_t *body,
+    const box_sector_scope_t *sector,
+    ecs_entity_t *out)
+{
+    int32_t i, count = box_terrain_scene(world, body->scene, out, BOX_MOVE_TERRAINS);
+    int32_t result = 0;
+
+    for (i = 0; i < count; i ++) {
+        if (box_sector_scope_admits(world, sector, out[i])) {
+            out[result ++] = out[i];
+        }
+    }
+
     return result;
 }
 
@@ -334,17 +377,20 @@ static void box_move_init(
     m->scratch = ecs_singleton_get_mut(world, ControllerScratch);
     box_dvec3_copy(origin, m->origin);
     m->ahead = chunk * BOX_MOVE_AHEAD;
-    ecs_entity_t terrains[BOX_MOVE_TERRAINS];
+    dvec3 feet = {
+        origin[0] + (double)start[0], origin[1] + (double)start[1], origin[2] + (double)start[2]
+    };
     int32_t i;
-    m->terrain_count = box_terrain_scene(world, body->scene, terrains, BOX_MOVE_TERRAINS);
+    box_move_sector_find(world, body, feet, &m->sector);
+    m->terrain_count = box_move_terrains(world, body, &m->sector, m->terrain_ids);
     for (i = 0; i < m->terrain_count; i ++) {
         const box_terrain_sampler_t *sm = &m->terrains[i];
         double pad = (double)body->radius * 2.0;
-        box_terrain_sampler_init(world, terrains[i], &m->terrains[i]);
-        double x0 = origin[0] + start[0] - sm->origin[0];
-        double z0 = origin[2] + start[2] - sm->origin[2];
+        box_terrain_sampler_init(world, m->terrain_ids[i], &m->terrains[i]);
+        double x0 = feet[0] - sm->origin[0];
+        double z0 = feet[2] - sm->origin[2];
         double x1 = x0 + motion[0], z1 = z0 + motion[2];
-        box_terrain_request(world, terrains[i], fmin(x0, x1) - pad, fmin(z0, z1) - pad,
+        box_terrain_request(world, m->terrain_ids[i], fmin(x0, x1) - pad, fmin(z0, z1) - pad,
             fmax(x0, x1) + pad, fmax(z0, z1) + pad);
     }
 
@@ -430,19 +476,22 @@ static bool box_move_ground(
     return result;
 }
 
-/** Remember a contact normal and whether the body can stand on it.
+/** Remember a contact normal and whether the body can stand on it, and on which shape.
  *
  * @param m The move
  * @param contact The contact
  * @param point Height of the point of the shape the contact reaches deepest
+ * @param shape The shape of the contact, 0 for a terrain
  */
 static void box_move_touch(
     box_move_t *m,
     const box_collider_contact_t *contact,
-    float point)
+    float point,
+    ecs_entity_t shape)
 {
     bool ground = box_move_ground(m, contact, point);
     m->ground |= ground;
+    m->ground_shape = ground ? shape : m->ground_shape;
     m->wall |= !ground;
     if (m->normal_count < BOX_MOVE_NORMALS) {
         glm_vec3_copy(ECS_CONST_CAST(float*, contact->normal), m->normals[m->normal_count ++]);
@@ -623,6 +672,7 @@ typedef struct box_move_contacts_t {
     box_collider_contact_t *out; /**< The deepest contact */
     float *steep;                /**< Sum of the normals of the steep contacts */
     float depth;                 /**< Depth of the deepest contact, 0 when there is none */
+    ecs_entity_t found;          /**< Shape of the deepest contact, 0 for a terrain or none */
 } box_move_contacts_t;
 
 /** Count a contact of the capsule: keep it when it is the deepest, add it to the steep ones.
@@ -650,6 +700,7 @@ static void box_move_contact(
 
     if (touch.depth > c->depth) {
         c->depth = touch.depth;
+        c->found = c->s ? c->s->collider.entity : 0;
         *c->out = touch;
     }
 }
@@ -660,13 +711,15 @@ static void box_move_contact(
  * @param pos The feet
  * @param out Receives the deepest contact
  * @param steep Receives the sum of the normals of the steep contacts, see box_move_steep
+ * @param shape Receives the shape of the deepest contact, 0 for a terrain, may be NULL
  * @return The depth of the deepest contact, 0 when there is none
  */
 static float box_move_deepest(
     const box_move_t *m,
     const vec3 pos,
     box_collider_contact_t *out,
-    vec3 steep)
+    vec3 steep,
+    ecs_entity_t *shape)
 {
     const box_move_shape_t *s = ecs_vec_first_t(&m->shapes, box_move_shape_t);
     int32_t i, count = ecs_vec_count(&m->shapes);
@@ -689,6 +742,10 @@ static float box_move_deepest(
         if (box_move_terrain_push(m, &m->terrains[i], a, &contact)) {
             box_move_contact(&contact, &c);
         }
+    }
+
+    if (shape) {
+        *shape = c.found;
     }
 
     return c.depth;
@@ -719,7 +776,8 @@ static void box_move_push(
         box_collider_contact_t contact;
         float *n = contact.normal;
         vec3 steep, away;
-        float depth = box_move_deepest(m, pos, &contact, steep);
+        ecs_entity_t shape = 0;
+        float depth = box_move_deepest(m, pos, &contact, steep, &shape);
         float flat = 0, d = 0, point = 0;
         bool crease = false;
         again = depth > BOX_MOVE_EPS;
@@ -755,7 +813,7 @@ static void box_move_push(
             glm_vec3_muladds(away, -d, rest);
         }
 
-        box_move_touch(m, &contact, point);
+        box_move_touch(m, &contact, point, shape);
     }
 }
 
@@ -878,25 +936,167 @@ static void box_move_slide(
     }
 }
 
-/** Get how far apart two positions are in the XZ plane.
+/** Get how far a position got from another along a way in the XZ plane.
  *
- * @param a The first position
- * @param b The second position
- * @return The distance
+ * @param from The position the progress is measured from
+ * @param to The position reached
+ * @param way Unit direction in the XZ plane
+ * @return The distance along the way, negative when the position is behind
  */
-static float box_move_flat(
-    const vec3 a,
-    const vec3 b)
+static float box_move_along(
+    const vec3 from,
+    const vec3 to,
+    const vec3 way)
 {
-    float dx = a[0] - b[0], dz = a[2] - b[2];
+    return (to[0] - from[0]) * way[0] + (to[2] - from[2]) * way[2];
+}
 
-    return sqrtf(dx * dx + dz * dz);
+/** Lower the capsule straight down onto the first shape below it, by a distance at the most.
+ *
+ * The drop advances conservatively, so it lands on the edge of a ledge instead of sinking past
+ * it in a step, where the push would take the edge for a wall and move the capsule off it.
+ *
+ * @param m The move, which keeps the contact of the landing
+ * @param pos The feet, written in place
+ * @param distance Distance the feet may come down
+ */
+static void box_move_drop(
+    box_move_t *m,
+    vec3 pos,
+    float distance)
+{
+    vec3 down = { 0, -1, 0 };
+    float left = distance;
+    float gap = FLT_MAX;
+    int32_t i;
+    glm_vec3_negate_to(down, m->back);
+    for (i = 0; i < BOX_MOVE_SWEEPS && left > 0 && gap > BOX_MOVE_SINK * 0.25f; i ++) {
+        gap = fminf(box_move_clearance(m, pos, down, 0, left), left);
+        pos[1] -= gap;
+        left -= gap;
+    }
+
+    pos[1] -= fminf(left, BOX_MOVE_SINK);
+    box_move_push(m, pos, NULL);
+}
+
+/** Find the highest floor below a height at a point.
+ *
+ * @param m The move
+ * @param x X of the point
+ * @param z Z of the point
+ * @param top Height the search starts from
+ * @param depth Distance below top the search reaches
+ * @param floor Receives the height of the floor, written when it is higher
+ */
+static void box_move_floor_at(
+    const box_move_t *m,
+    float x,
+    float z,
+    float top,
+    float depth,
+    float *floor)
+{
+    const box_move_shape_t *s = ecs_vec_first_t(&m->shapes, box_move_shape_t);
+    int32_t i, count = ecs_vec_count(&m->shapes);
+    vec3 origin = { x, top, z };
+    vec3 down = { 0, -1, 0 };
+    for (i = 0; i < count; i ++) {
+        bool inside = x >= s[i].min[0] && x <= s[i].max[0] &&
+            z >= s[i].min[2] && z <= s[i].max[2];
+        float t = 0;
+        vec3 n;
+        if (!inside || !box_collider_ray(&s[i].collider, origin, down, depth, &t, n)) {
+            continue;
+        }
+
+        if (n[1] >= BOX_MOVE_WALKABLE && top - t > *floor) {
+            *floor = top - t;
+        }
+    }
+}
+
+/** Find the highest floor under the footprint of the body, between the feet and a height.
+ *
+ * As the walker of the original portal demo, the centre and four points on the rim, at
+ * BOX_MOVE_RIM of the radius, search the floor straight down, so a body whose round bottom
+ * rests on the edge of a tread shorter than itself still finds the tread.
+ *
+ * @param m The move
+ * @param pos The feet
+ * @param top Highest floor that counts
+ * @return The height of the highest floor, the feet when there is none above them
+ */
+static float box_move_floor(
+    const box_move_t *m,
+    const vec3 pos,
+    float top)
+{
+    static const float feet[BOX_MOVE_FEET][2] = {
+        { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }
+    };
+    float rim = m->body->radius * BOX_MOVE_RIM;
+    float result = pos[1];
+    float depth = top - pos[1];
+    int32_t i;
+    for (i = 0; i < BOX_MOVE_FEET && depth > BOX_MOVE_EPS; i ++) {
+        float x = pos[0] + feet[i][0] * rim;
+        float z = pos[2] + feet[i][1] * rim;
+        box_move_floor_at(m, x, z, top, depth, &result);
+    }
+
+    return result;
+}
+
+/** Lift the feet onto the highest floor under the footprint when the capsule fits there.
+ *
+ * @param m The move
+ * @param pos The feet, written when they are lifted
+ * @param top Highest floor the feet are lifted onto
+ */
+static void box_move_lift(
+    const box_move_t *m,
+    vec3 pos,
+    float top)
+{
+    float floor = box_move_floor(m, pos, top + BOX_MOVE_FIT);
+    box_collider_contact_t contact;
+    vec3 lifted, steep;
+    glm_vec3_copy(pos, lifted);
+    lifted[1] = floor;
+    if (floor > pos[1] + BOX_MOVE_EPS &&
+        box_move_deepest(m, lifted, &contact, steep, NULL) <= BOX_MOVE_FIT)
+    {
+        pos[1] = floor;
+    }
+}
+
+/** Test whether a move touched a surface the body can stand on.
+ *
+ * @param m The move
+ * @return true when one of the normals it keeps is walkable
+ */
+static bool box_move_floored(
+    const box_move_t *m)
+{
+    bool result = false;
+    int32_t i;
+    for (i = 0; i < m->normal_count && !result; i ++) {
+        result = m->normals[i][1] >= BOX_MOVE_WALKABLE;
+    }
+
+    return result;
 }
 
 /** Try the horizontal part of a blocked move again on top of a ledge.
  *
- * The capsule rises by the step height, moves and comes down again, resting on the edge of a
- * ledge too; the attempt wins when it lands further along than the blocked move got.
+ * The capsule rises by the step height, moves and comes down onto the first shape below it,
+ * resting on the edge of a ledge too. The attempt wins when it lands further along the motion
+ * than the blocked move got, never when a shape above pushed it back behind that.
+ *
+ * It then stands on the highest floor under its footprint within the step, as on a tread
+ * shorter than itself. Left on the edge alone, after something above the ledge cut the move
+ * short, it loses: a rail on a wall is too narrow to stand on, the body would slip off it.
  *
  * @param m The move, which keeps the contacts of the attempt that wins
  * @param start The feet before the move
@@ -912,23 +1112,34 @@ static void box_move_step(
     box_move_t attempt;
     vec3 up = { 0, m->body->step, 0 };
     vec3 flat = { motion[0], 0, motion[2] };
-    vec3 down = { 0, 0, 0 };
-    vec3 at;
+    vec3 at, way;
+    bool cut, edge = false;
+    float rest;
     glm_vec3_copy(ECS_CONST_CAST(float*, start), at);
+    glm_vec3_normalize_to(flat, way);
     box_move_fork(m, &attempt);
     attempt.normal_count = 0;
     attempt.ground = attempt.wall = false;
     box_move_slide(&attempt, at, up);
     box_move_slide(&attempt, at, flat);
-    down[1] = start[1] - at[1] - BOX_MOVE_MARGIN;
+    cut = box_move_along(start, at, way) + BOX_MOVE_FIT < glm_vec3_norm(flat);
     attempt.ground = false;
     attempt.support = true;
     attempt.floor = start[1];
-    box_move_slide(&attempt, at, down);
-    if (attempt.ground && box_move_flat(at, start) > box_move_flat(pos, start) + BOX_MOVE_EPS) {
+    box_move_drop(&attempt, at, at[1] - start[1] + BOX_MOVE_MARGIN);
+    if (attempt.ground) {
+        rest = at[1];
+        box_move_lift(&attempt, at, start[1] + m->body->step);
+        edge = at[1] == rest && !box_move_floored(&attempt);
+    }
+
+    if (attempt.ground && !(cut && edge) &&
+        box_move_along(start, at, way) > box_move_along(start, pos, way) + BOX_MOVE_EPS)
+    {
         m->normal_count = attempt.normal_count;
         ecs_os_memcpy_n(m->normals, attempt.normals, vec3, attempt.normal_count);
         m->ground = true;
+        m->ground_shape = attempt.ground_shape;
         m->wall = attempt.wall;
         glm_vec3_copy(at, pos);
         box_move_take(m, &attempt);
@@ -939,6 +1150,9 @@ static void box_move_step(
 
 /** Search the ground below the feet and put them on it when it is close enough.
  *
+ * The feet come straight down as the drop of a step does, so a body walking off a ledge rolls
+ * over its edge instead of sinking past it and being pushed off it sideways.
+ *
  * @param m The move
  * @param pos The feet, written when ground was found
  */
@@ -947,12 +1161,11 @@ static void box_move_probe(
     vec3 pos)
 {
     box_move_t attempt;
-    vec3 down = { 0, -m->body->probe, 0 };
     vec3 at;
     glm_vec3_copy(pos, at);
     box_move_fork(m, &attempt);
     attempt.ground = false;
-    box_move_slide(&attempt, at, down);
+    box_move_drop(&attempt, at, m->body->probe);
     if (attempt.ground) {
         box_move_take(m, &attempt);
         attempt.shapes = m->shapes;
@@ -1001,6 +1214,45 @@ static void box_move_clip(
     velocity[1] = velocity[1] > rise ? rise : velocity[1];
 }
 
+/** Find whether the feet are over a terrain whose heights below them are not resident yet, and
+ * ask for them. Outside the extent of a terrain they are not waiting for it.
+ *
+ * A move holds such feet instead of letting them fall: when the heights arrive, they would be
+ * under the surface of the terrain and stay there.
+ *
+ * @param m The move
+ * @param feet The feet, relative to the origin of the move
+ * @return Whether a terrain below the feet is not resident
+ */
+static bool box_move_wait(
+    box_move_t *m,
+    const vec3 feet)
+{
+    double r = (double)m->body->radius, o[3], x, z;
+    bool result = false;
+    int32_t i;
+    for (i = 0; i < m->terrain_count; i ++) {
+        const Terrain *t = ecs_get(m->world, m->terrain_ids[i], Terrain);
+        if (!t) {
+            continue;
+        }
+
+        box_terrain_origin(m->world, m->terrain_ids[i], o);
+        x = m->origin[0] + (double)feet[0] - o[0];
+        z = m->origin[2] + (double)feet[2] - o[2];
+        if ((t->extent > 0 && (fabs(x) >= t->extent || fabs(z) >= t->extent)) ||
+            box_terrain_resident(m->world, m->terrain_ids[i], x - r, z - r, x + r, z + r))
+        {
+            continue;
+        }
+
+        box_terrain_request(m->world, m->terrain_ids[i], x - r, z - r, x + r, z + r);
+        result = true;
+    }
+
+    return result;
+}
+
 /** Find the steep surface a move touched that faces up the most.
  *
  * @param m The move
@@ -1033,7 +1285,8 @@ bool box_controller_move(
     vec3 start = { 0, 0, 0 };
     vec3 motion, pos;
     box_move_t m;
-    bool result = false;
+    bool result = false, wait = false;
+    float slid = 0, stepped = 0;
     glm_vec3_scale(velocity, dt, motion);
     glm_vec3_add(start, motion, pos);
     if (hit) {
@@ -1050,23 +1303,34 @@ bool box_controller_move(
     }
 
     box_move_init(world, &m, body, origin, start, motion);
+    wait = motion[1] < 0 && box_move_wait(&m, start);
+    if (wait) {
+        motion[1] = 0;
+        velocity[1] = 0;
+    }
+
     if (ecs_vec_count(&m.shapes) || m.terrain_count || glm_vec3_norm(motion) > body->radius *
         BOX_MOVE_FRACTION * BOX_MOVE_CHUNK)
     {
         glm_vec3_copy(start, pos);
         box_move_slide(&m, pos, motion);
+        slid = pos[1];
         if (m.wall && body->step > 0 && (motion[0] != 0 || motion[2] != 0)) {
             box_move_step(&m, start, motion, pos);
         }
 
-        if (body->probe > 0 && motion[1] <= 0 && !m.ground) {
+        stepped = pos[1];
+        if (body->probe > 0 && motion[1] <= 0 && !m.ground && !wait) {
             box_move_probe(&m, pos);
         }
 
         box_move_clip(&m, velocity);
         if (hit) {
             hit->grounded = m.ground;
+            hit->ground = m.ground ? m.ground_shape : 0;
             hit->blocked = m.normal_count > 0;
+            hit->stepped = stepped - slid;
+            hit->dropped = stepped - pos[1];
             box_move_wall(&m, hit);
         }
     }
@@ -1208,7 +1472,7 @@ bool box_controller_fits(
     bool result = true;
     if (body->radius > 0) {
         box_move_init(world, &m, body, origin, pos, still);
-        result = box_move_deepest(&m, pos, &contact, steep) <= BOX_MOVE_FIT;
+        result = box_move_deepest(&m, pos, &contact, steep, NULL) <= BOX_MOVE_FIT;
         box_move_fini(&m);
     }
 
@@ -1229,16 +1493,46 @@ static bool box_move_ground_filter(
 {
     const box_move_ray_t *r = ctx;
     box_spatial_shape_t shape;
-    box_collider_t c;
     vec3 down = { 0, -1, 0 };
-    bool result = box_spatial_shape_of(r->world, e, &shape) &&
-        (!shape.owner || shape.owner != r->body->entity);
-    if (result) {
-        box_collider_resolve(r->world, r->scratch, &shape, r->feet, &c);
-        result = box_collider_ray(&c, r->origin, down, FLT_MAX, distance, NULL);
+
+    return box_spatial_shape_of(r->world, e, &shape) &&
+        (!shape.owner || shape.owner != r->body->entity) &&
+        box_collider_solid(r->world, e) &&
+        box_collider_cast(r->world, e, r->feet, r->origin, down, FLT_MAX, distance, NULL);
+}
+
+/** A terrain of the scene of the body has ground under its feet, no higher than the origin of
+ * the ray of box_controller_ground_shape.
+ *
+ * @param world The world
+ * @param body The body
+ * @param feet Position of the feet of the body
+ * @return true when a terrain has ground under the feet
+ */
+static bool box_move_terrain_below(
+    ecs_world_t *world,
+    const box_controller_body_t *body,
+    const Position *feet)
+{
+    ecs_entity_t terrains[BOX_MOVE_TERRAINS];
+    box_sector_scope_t sector;
+    bool below = false;
+    int32_t i, count = 0;
+
+    box_move_sector_find(world, body, &feet->x, &sector);
+
+    if (body->radius > 0) {
+        count = box_move_terrains(world, body, &sector, terrains);
     }
 
-    return result;
+    for (i = 0; i < count && !below; i ++) {
+        double y = 0;
+
+        below = box_terrain_ground(world, terrains[i], feet->x, feet->z, &y, NULL) &&
+            y <= feet->y + body->radius;
+    }
+
+    return below;
 }
 
 bool box_controller_ground_below(
@@ -1246,7 +1540,16 @@ bool box_controller_ground_below(
     const box_controller_body_t *body,
     const Position *feet)
 {
-    box_spatial_hit_t hit;
+    return box_move_terrain_below(world, body, feet) ||
+        box_controller_ground_shape(world, body, feet) != 0;
+}
+
+ecs_entity_t box_controller_ground_shape(
+    ecs_world_t *world,
+    const box_controller_body_t *body,
+    const Position *feet)
+{
+    box_spatial_hit_t hit = { 0 };
     box_move_ray_t ctx = {
         .world = world,
         .scratch = ecs_singleton_get_mut(world, ControllerScratch),
@@ -1263,16 +1566,9 @@ bool box_controller_ground_below(
         .shapes = true
     };
 
-    ecs_entity_t terrains[BOX_MOVE_TERRAINS];
-    int32_t i, count = body->radius > 0
-        ? box_terrain_scene(world, body->scene, terrains, BOX_MOVE_TERRAINS)
-        : 0;
-    bool result = false;
-    for (i = 0; i < count && !result; i ++) {
-        double y = 0;
-        result = box_terrain_ground(world, terrains[i], feet->x, feet->z, &y, NULL) &&
-            y <= feet->y + body->radius;
-    }
+    box_move_sector_find(world, body, &feet->x, &ray.sector);
 
-    return result || (body->radius > 0 && box_spatial_ray(world, &ray, &hit));
+    bool found = body->radius > 0 && box_spatial_ray(world, &ray, &hit);
+
+    return found ? hit.entity : 0;
 }

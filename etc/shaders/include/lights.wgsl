@@ -16,6 +16,7 @@
 struct ReflectionProbe {
     center: vec3f,
     blend: f32,
+    // w of the first axis is the code of the sectors the probe lights (sector_shown)
     axes: array<vec4f, 3>,
     extent: vec3f,
     priority: i32,
@@ -28,7 +29,8 @@ struct ReflectionProbe {
     // probe followed the focus; fade 0 for none
     previous: u32,
     fade: f32,
-    pad0: u32,
+    // 1 when the cubemap of the slot looks along axes, as for a probe a mover carries
+    local: u32,
 };
 #endif
 

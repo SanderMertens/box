@@ -291,6 +291,7 @@ void BoxAtmosphereImport(
     ECS_IMPORT(world, BoxLight);
     ECS_IMPORT(world, BoxView);
     ECS_IMPORT(world, BoxRender);
+    ECS_IMPORT(world, BoxCommand);
 
     ecs_set_name_prefix(world, "Atmosphere");
     ECS_META_COMPONENT(world, AtmosphereRayleigh);
@@ -346,4 +347,5 @@ void BoxAtmosphereImport(
     box_render_lights_time_of_day(world);
     box_tod_init(world);
     box_render_wind_import(world);
+    box_atmosphere_commands_init(world);
 }

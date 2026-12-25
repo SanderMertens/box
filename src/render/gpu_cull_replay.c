@@ -426,7 +426,8 @@ static uint64_t box_gpu_cull_replay_key(
         ecs_os_memcpy(&lod, &fd->lod, ECS_SIZEOF(uint32_t));
         ecs_os_memcpy(&calm, &fd->calm, ECS_SIZEOF(uint32_t));
         int64_t desc[6] = { (int64_t)fd->view, fd->slot, fd->cascade, fd->index,
-            (int64_t)fd->flags << 1 | fd->report, (int64_t)lod << 32 | calm };
+            (int64_t)fd->flags << 2 | (fd->portals ? 2 : 0) | fd->report,
+            (int64_t)lod << 32 | calm };
         result = box_hash_bytes(result, desc, ECS_SIZEOF(desc));
         result = box_hash_bytes(result, &fd->ortho_height, ECS_SIZEOF(float));
     }
@@ -544,6 +545,7 @@ static void box_gpu_cull_replay_frame(
     g->base = *base;
     g->history = hist >= 0 ? box_gpu_hiz_group(gpu, history, hiz, 0) : c->empty_group;
     box_gpu_cull_group_frustums(gpu, frustums, g->view_count, g->first_view, hist, block);
+    box_gpu_cull_portals(c, frustums, g->view_count, g->portals, block);
     ecs_os_memcpy(ecs_vec_get_t(&c->uniform_data, uint8_t, (int32_t)g->frustums), block,
         ECS_SIZEOF(block));
     for (i = g->first_dispatch; i < g->first_dispatch + g->dispatch_count; i ++) {

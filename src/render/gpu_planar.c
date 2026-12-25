@@ -218,6 +218,27 @@ done:
     return;
 }
 
+/** Keep the fog of a view in one of its reflections where the eye is under a Water, whose body
+ * also lies between the surface that mirrors and what it shows. A reflection has no other fog.
+ *
+ * @param v The view
+ * @param fog The fog of the view, which receives that of the reflection
+ */
+static void box_gpu_planar_fog(
+    const box_render_view_t *v,
+    box_gpu_height_fog_t *fog)
+{
+    const box_render_view_height_fog_t *f = &v->height_fog;
+    if (f->enabled && f->water && !f->window &&
+        v->camera_transform[3][1] < f->settings.base_height)
+    {
+        fog->mode[0] = BOX_GPU_HEIGHT_FOG_ALL;
+        fog->mode[1] = 2;
+    } else {
+        ecs_os_memset_t(fog, 0, box_gpu_height_fog_t);
+    }
+}
+
 void box_gpu_planar_begin(
     box_gpu_t *gpu)
 {
@@ -298,10 +319,11 @@ static void box_gpu_planar_cull(
         camera);
     box_gpu_lens_shadow_plane(view, pass->shadow_plane);
     box_gpu_cull_reflect_add(gpu, packet, index, pass->slot, view_proj, camera,
-        oblique[1][1] * (float)pass->height * 0.5f, rec->exclude_page, rec->exclude_slot);
+        oblique[1][1] * (float)pass->height * 0.5f, rec);
     if (pass->clips) {
-        box_gpu_particles_cull_add(gpu, ecs_vec_get_t(&packet->views, box_render_view_t, index),
-            pass->slot, view_proj, oblique[1][1] * (float)pass->height * 0.5f);
+        box_gpu_particles_cull_add(gpu, packet,
+            ecs_vec_get_t(&packet->views, box_render_view_t, index), &rec->place, pass->slot,
+            view_proj, oblique[1][1] * (float)pass->height * 0.5f);
     }
 }
 
@@ -374,7 +396,7 @@ int32_t box_gpu_planar_add(
         r->viewport[3] = 1.0f / (float)pass->height;
         glm_vec4_zero(r->aerial);
         glm_vec4_zero(r->fog_grid);
-        ecs_os_memset_t(&r->height_fog, 0, box_gpu_height_fog_t);
+        box_gpu_planar_fog(v, &r->height_fog);
         glm_mat4_copy(r->view_proj, r->prev_view_proj);
         ecs_os_memset_n(r->temporal, 0, uint32_t, 4);
         box_gpu_planar_cull(gpu, packet, index, rec, pass);
@@ -410,7 +432,8 @@ void box_gpu_planar_uniforms(
         box_gpu_view_uniforms_t *mirror = (box_gpu_view_uniforms_t*)
             (data + (size_t)(pass->slot + 1) * BOX_GPU_VIEW_STRIDE);
         *lit = pass->uniforms;
-        *mirror = pass->uniforms;
+        glm_vec4_zero(lit->cut);
+        *mirror = *lit;
         glm_mat4_copy(ECS_CONST_CAST(vec4*, pass->view_matrix), mirror->view);
         glm_vec4_copy(ECS_CONST_CAST(float*, pass->shadow_plane), mirror->shadow_plane);
     }
@@ -671,7 +694,7 @@ WGPUTextureView box_gpu_planar_view(
     for (i = 0; p && t && v && i < ecs_vec_count(&p->arrays); i ++) {
         const box_gpu_planar_array_t *a = *ecs_vec_get_t(
             &p->arrays, box_gpu_planar_array_t*, i);
-        if (a->target == t->handle && a->view == v->view && a->all) {
+        if (a->target == t->handle && a->view == v->key && a->all) {
             result = a->all;
             break;
         }
@@ -795,7 +818,7 @@ void box_gpu_planar_render(
 
         const box_render_planar_t *rec = ecs_vec_get_t(&packet->planar_reflections,
             box_render_planar_t, pass->record);
-        box_gpu_planar_image_t *img = box_gpu_planar_image(gpu, t, v->view, rec->slot,
+        box_gpu_planar_image_t *img = box_gpu_planar_image(gpu, t, v->key, rec->slot,
             pass->width, pass->height);
         img->frame = packet->frame;
         if (!group) {
@@ -825,7 +848,9 @@ void box_gpu_planar_render(
             .view = img->depth_view,
             .depthLoadOp = WGPULoadOp_Clear,
             .depthStoreOp = WGPUStoreOp_Discard,
-            .depthClearValue = 0.0f
+            .depthClearValue = 0.0f,
+            .stencilLoadOp = WGPULoadOp_Clear,
+            .stencilStoreOp = WGPUStoreOp_Discard
         };
         WGPURenderPassEncoder rp = box_gpu_render_pass(gpu, encoder,
             &(WGPURenderPassDescriptor){
@@ -846,7 +871,7 @@ void box_gpu_planar_render(
         }
 
         if (!array) {
-            array = box_gpu_planar_array(gpu, t, v->view, pass->array_width,
+            array = box_gpu_planar_array(gpu, t, v->key, pass->array_width,
                 pass->array_height, pass->mip_count);
             array->frame = packet->frame;
         }

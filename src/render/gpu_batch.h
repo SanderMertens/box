@@ -15,14 +15,17 @@
 /** The pipelines of a batch for one color format, found in the packet */
 typedef struct box_gpu_batch_pipelines_t {
     WGPUTextureFormat format;       /**< Format of the color target of the forward pipelines */
-    WGPURenderPipeline forward[2][2]; /**< Forward pipeline by Equal and mirrored, NULL before
-                                     *   the first request in the packet */
-    WGPURenderPipeline prepass;     /**< Depth only prepass pipeline, NULL before the first
-                                     *   request in the packet */
-    WGPURenderPipeline pooled[2];   /**< Forward pipeline of pooled draws by Equal, NULL before
-                                     *   the first request in the packet */
-    WGPURenderPipeline prepass_pooled; /**< Prepass pipeline of pooled draws, NULL before the
-                                     *   first request in the packet */
+    WGPURenderPipeline forward[2][2][2]; /**< Forward pipeline by Equal, mirrored and portal
+                                     *   stencil test, NULL before the first request in the
+                                     *   packet */
+    WGPURenderPipeline prepass[3];  /**< Depth only prepass pipeline by BOX_GPU_PREPASS_* test,
+                                     *   NULL before the first request in the packet */
+    WGPURenderPipeline pooled[2][2]; /**< Forward pipeline of pooled draws by Equal and portal
+                                     *   stencil test, NULL before the first request in the
+                                     *   packet */
+    WGPURenderPipeline prepass_pooled[3]; /**< Prepass pipeline of pooled draws by
+                                     *   BOX_GPU_PREPASS_* test, NULL before the first request in
+                                     *   the packet */
 } box_gpu_batch_pipelines_t;
 
 /** A batch of the packet being rendered as the backend resolved it. The mesh, page and levels

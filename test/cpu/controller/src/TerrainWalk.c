@@ -13,6 +13,8 @@
 #include <math.h>
 #include "texture.h"
 #include "terrain.h"
+#include "spatial.h"
+#include "portal.h"
 
 /** A height function of x and z */
 typedef float (*tw_fn_t)(
@@ -199,6 +201,35 @@ void TerrainWalk_stops_at_cliff(void) {
     ecs_fini(world);
 }
 
+void TerrainWalk_room_below(void) {
+    // controllers/collision
+    ecs_world_t *world = ecs_init();
+    ECS_IMPORT(world, Box);
+    test_int(ecs_script_run(world, NULL,
+        "using box.transform\n"
+        "using box.view\n"
+        "using box.portal\n"
+        "room {\n"
+        "  Position: {0, -1, 0}\n"
+        "  Sector\n"
+        "  AreaVolume: {shape: [{-2, -2}, {2, -2}, {2, 2}, {-2, 2}], height: 3}\n"
+        "}\n",
+        NULL), 0);
+    ecs_entity_t terrain = tw_terrain(world, tw_flat);
+    ecs_entity_t fp = tw_walker(world, 1.7f);
+    ecs_entity_t outside = ecs_new(world);
+    ecs_set(world, outside, Position, { 6, 1.7f, 0 });
+    ecs_add(world, outside, FirstPersonController);
+    tw_run(world, terrain, 20);
+
+    /* The outdoors owns the terrain: the walker in the room under it stays on its ground plane,
+     * the one outside is pushed up onto its surface */
+    test_assert(fabsf(ecs_get(world, fp, Position)->y - 1.7f) < 0.05f);
+    test_assert(fabsf(ecs_get(world, outside, Position)->y - 4.7f) < 0.05f);
+
+    ecs_fini(world);
+}
+
 void TerrainWalk_climbs_cliff(void) {
     // controllers/collision
     ecs_world_t *world = ecs_init();
@@ -263,6 +294,66 @@ void TerrainWalk_camera_collides(void) {
     test_assert(p->y > 3 + cc->radius - 0.01f);
     test_assert(p->y < 3 + cc->radius + 0.1f);
     test_assert(ecs_get(world, ghost, Position)->y < 3);
+
+    ecs_fini(world);
+}
+
+void TerrainWalk_waits_for_heights(void) {
+    // controllers/collision
+    ecs_world_t *world = ecs_init();
+    ECS_IMPORT(world, Box);
+    ecs_entity_t terrain = tw_terrain(world, tw_flat);
+    ecs_entity_t fp = tw_walker(world, 6);
+    int32_t i;
+
+    /* The first frame finds the terrain, whose heights are not resident yet */
+    ecs_progress(world, 0.1f);
+    float y = ecs_get(world, fp, Position)->y;
+    test_assert(y > 5.5f);
+
+    /* Held where it was while the heights below it load */
+    for (i = 0; i < 30; i ++) {
+        ecs_progress(world, 0.1f);
+    }
+
+    test_assert(fabsf(ecs_get(world, fp, Position)->y - y) < 0.01f);
+
+    /* Then it lands on the surface instead of falling under it */
+    tw_run(world, terrain, 40);
+    test_assert(fabsf(ecs_get(world, fp, Position)->y - 4.7f) < 0.05f);
+    test_bool(ecs_get(world, fp, FirstPersonController)->grounded, true);
+
+    ecs_fini(world);
+}
+
+void TerrainWalk_ray_of_sector_skips(void) {
+    // spatial/query
+    /* A ray of something in a room does not hit the ground outdoors, one of something there does */
+    ecs_world_t *world = ecs_init();
+    ECS_IMPORT(world, Box);
+    ecs_entity_t terrain = tw_terrain(world, tw_flat);
+    ecs_entity_t fp = tw_walker(world, 1.7f);
+    test_int(ecs_script_run(world, "room",
+        "using box.transform\n"
+        "using box.view\n"
+        "room { Sector; AreaVolume: {shape: [{50, 50}, {60, 50}, {60, 60}, {50, 60}], height: 3} }\n"
+        "thing { Position: {55, 1, 55}; (InSector, room) }\n", NULL), 0);
+    tw_run(world, terrain, 3);
+
+    box_spatial_ray_t ray = {
+        .origin = {0, 10, 0}, .dir = {0, -1, 0}, .shapes = true,
+        .sector = box_portal_scope_of(world, 0, terrain)
+    };
+    box_spatial_hit_t hit = {0};
+    test_assert(ray.sector.index != NULL);
+    test_assert(box_spatial_ray(world, &ray, &hit));
+    test_uint(hit.entity, terrain);
+    test_flt(hit.distance, 7);
+
+    ray.sector = box_portal_scope_of(world, 0, ecs_lookup(world, "thing"));
+    test_assert(ray.sector.sector > 0);
+    test_assert(!box_spatial_ray(world, &ray, &hit));
+    test_assert(ecs_is_alive(world, fp));
 
     ecs_fini(world);
 }

@@ -7,6 +7,8 @@
  */
 
 #include "environment.h"
+#include "portal_marks.h"
+
 #include "render_test.h"
 
 /** First handle of the cubemaps of environments */
@@ -356,7 +358,7 @@ static void box_env_view(
     if (v->environment.handle) {
         v->environment.intensity = settings->intensity;
         v->environment.yaw = settings->yaw;
-        v->environment.background = settings->background;
+        v->environment.background = settings->background && box_render_portal_outdoors(v);
         if (settings->background) {
             box_render_packet_use(p, BOX_RENDER_SHADER_ENVIRONMENT);
         }

@@ -12,6 +12,7 @@
  */
 
 #include "gpu.h"
+#include "gpu_portal_stencil.h"
 
 #ifdef BOX_RENDER_WGPU
 
@@ -1263,6 +1264,11 @@ WGPURenderPipeline box_gpu_render_stage(
         .depthBias = desc->depth_bias,
         .depthBiasSlopeScale = desc->depth_slope
     };
+    if (desc->portal) {
+        depth.stencilFront = depth.stencilBack = box_gpu_portal_stencil_face();
+        depth.stencilReadMask = BOX_RENDER_STENCIL_REGION;
+    }
+
     box_gpu_pipeline_release(stage->next);
     stage->requested = s->revision;
     stage->next = box_gpu_render_pipeline_hold(gpu, &(WGPURenderPipelineDescriptor){

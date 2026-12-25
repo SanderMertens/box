@@ -11,6 +11,7 @@
 #include "render.h"
 #include "reflect.h"
 #include "packet_material.h"
+#include "portal_lights.h"
 #include <math.h>
 
 /** Aspect ratio the frustum of a camera that follows its surface is assumed to have at most
@@ -28,6 +29,8 @@ typedef struct box_planar_entry_t {
     float clip_offset;      /**< PlanarReflection.clip_offset */
     float resolution;       /**< PlanarReflection.resolution, clamped */
     float distortion;       /**< PlanarReflection.distortion, 0 when not finite */
+    bool double_sided;      /**< PlanarReflection.double_sided */
+    vec3 at;                /**< World position of the entity */
 } box_planar_entry_t;
 
 /** The state of the planar reflection extract */
@@ -211,6 +214,7 @@ static void box_planar_collect(
             e->scene = box_view_scene_field(&it, 2, i);
             glm_vec3_copy(normal, e->plane.plane);
             box_dvec3_rel(t->position, origin, at);
+            box_dvec3_rel(t->position, (dvec3){0, 0, 0}, e->at);
             e->plane.plane[3] = -glm_vec3_dot(normal, at);
             e->clip_offset = planars[i].clip_offset;
             e->resolution = glm_clamp(planars[i].resolution, BOX_PLANAR_RESOLUTION_MIN, 1.0f);
@@ -219,22 +223,72 @@ static void box_planar_collect(
             }
 
             e->distortion = isfinite(planars[i].distortion) ? planars[i].distortion : 0.0f;
+            e->double_sided = planars[i].double_sided;
         }
+    }
+}
+
+/** Check whether a view sees a sector the entity of a plane belongs to, so that the mirrors of a
+ * sector it does not see take no slot from those it does.
+ *
+ * @param world The world
+ * @param p The packet
+ * @param v The view
+ * @param e The plane
+ * @return Whether it does, true for a view that does not cull by portals
+ */
+static bool box_planar_seen(
+    ecs_world_t *world,
+    const box_render_packet_t *p,
+    const box_render_view_t *v,
+    const box_planar_entry_t *e)
+{
+    const float min[3] = { -1e30f, -1e30f, -1e30f }, max[3] = { 1e30f, 1e30f, 1e30f };
+    const box_portal_index_t *index = v->portal_count > 0 ? box_portal_index(world) : NULL;
+
+    return !index || box_portal_block_sees(ecs_vec_get_t(&p->portals, vec4, v->portal_first),
+        box_sector_owner_code(index->sector, box_sector_owner(world, e->entity)), min, max);
+}
+
+/** Get the plane of a mirror as a view sees it: a double sided one faces its camera.
+ *
+ * @param v The view
+ * @param e The plane
+ * @param out Receives the plane
+ */
+static void box_planar_facing(
+    const box_render_view_t *v,
+    const box_planar_entry_t *e,
+    box_render_planar_plane_t *out)
+{
+    const float *eye = v->camera_transform[3];
+    *out = e->plane;
+    if (e->double_sided && glm_vec3_dot(out->plane, ECS_CONST_CAST(float*, eye)) +
+        out->plane[3] < 0)
+    {
+        glm_vec4_negate(out->plane);
     }
 }
 
 /** Write the record of a plane a view renders.
  *
+ * The clip offset is at most half the distance of the camera, whose mirror image has to stay
+ * behind the clip plane.
+ *
  * @param world The world
+ * @param p The packet, receives the sectors it shows
  * @param v The view
  * @param e The plane
+ * @param plane The plane as the view sees it (box_planar_facing)
  * @param slot Slot of the plane in the view
  * @param out Receives the record
  */
 static void box_planar_record(
     ecs_world_t *world,
+    box_render_packet_t *p,
     const box_render_view_t *v,
     const box_planar_entry_t *e,
+    const box_render_planar_plane_t *plane,
     int32_t slot,
     box_render_planar_t *out)
 {
@@ -242,9 +296,10 @@ static void box_planar_record(
     ecs_os_memset_t(out, 0, box_render_planar_t);
     out->entity = e->entity;
     out->slot = slot;
-    glm_vec4_copy(ECS_CONST_CAST(float*, e->plane.plane), out->plane);
+    glm_vec4_copy(ECS_CONST_CAST(float*, plane->plane), out->plane);
     glm_vec4_copy(out->plane, out->clip);
-    out->clip[3] += e->clip_offset;
+    out->clip[3] += glm_min(e->clip_offset, 0.5f * (out->plane[3] +
+        glm_vec3_dot(out->plane, ECS_CONST_CAST(float*, v->camera_transform[3]))));
     box_render_planar_matrix(out->plane, out->reflection);
     glm_mat4_mul(ECS_CONST_CAST(vec4*, v->view_matrix), out->reflection, out->view_matrix);
     glm_vec4_copy(ECS_CONST_CAST(float*, v->camera_transform[3]), eye);
@@ -253,6 +308,8 @@ static void box_planar_record(
     glm_vec3_copy(eye, out->camera);
     out->resolution = e->resolution;
     out->distortion = e->distortion;
+    box_render_place(world, p, v->scene,
+        box_render_place_sector(world, v->scene, e->entity, e->at), &out->place);
     if (!box_render_draws_instance(world, e->entity, &out->exclude_page, &out->exclude_slot) ||
         !box_render_draws_instance_transform(world, e->entity, out->owner))
     {
@@ -292,9 +349,9 @@ static void BoxRenderExtractPlanar(
         ecs_vec_clear(&l->planes);
         ecs_vec_clear(&l->indices);
         for (j = 0; j < entry_count; j ++) {
-            if (entries[j].scene == v->scene) {
-                *ecs_vec_append_t(NULL, &l->planes, box_render_planar_plane_t) =
-                    entries[j].plane;
+            if (entries[j].scene == v->scene && box_planar_seen(world, p, v, &entries[j])) {
+                box_planar_facing(v, &entries[j],
+                    ecs_vec_append_t(NULL, &l->planes, box_render_planar_plane_t));
                 *ecs_vec_append_t(NULL, &l->indices, int32_t) = j;
             }
         }
@@ -304,7 +361,8 @@ static void BoxRenderExtractPlanar(
         for (j = 0; j < n; j ++) {
             int32_t entry = *ecs_vec_get_t(&l->indices, int32_t, picked[j]);
             box_render_packet_use(p, BOX_RENDER_SHADER_PLANAR);
-            box_planar_record(world, v, &entries[entry], j,
+            box_planar_record(world, p, v, &entries[entry],
+                ecs_vec_get_t(&l->planes, box_render_planar_plane_t, picked[j]), j,
                 ecs_vec_append_t(NULL, &p->planar_reflections, box_render_planar_t));
         }
 

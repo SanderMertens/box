@@ -13,6 +13,7 @@
 #include "packet_material.h"
 #include "gpu_shadow.h"
 #include "shadows.h"
+#include "../portal/portal.h"
 
 #ifdef BOX_RENDER_WGPU
 
@@ -147,6 +148,35 @@ static void box_gpu_cull_lod_end(
     c->lod_levels = 0;
 }
 
+/** Give a caster frustum the flags of the sectors its sun or its light lights, NULL when the
+ * packet does not hold them.
+ *
+ * @param desc The frustum
+ * @param packet The packet
+ * @param first First flag in the packet
+ * @param count Flags, 0 for none
+ */
+static void box_gpu_cull_desc_sunlit(
+    box_gpu_cull_desc_t *desc,
+    const box_render_packet_t *packet,
+    int32_t first,
+    int32_t count)
+{
+    if (count > 0 && first + count <= ecs_vec_count(&packet->sunlit)) {
+        desc->sunlit = ecs_vec_get_t(&packet->sunlit, bool, first);
+        desc->sunlit_count = count;
+    }
+}
+
+void box_gpu_cull_desc_place(
+    box_gpu_cull_desc_t *desc,
+    const box_render_packet_t *packet,
+    const box_render_place_t *place)
+{
+    box_gpu_cull_desc_sunlit(desc, packet, place->first, place->count);
+    desc->apart = desc->sunlit && !desc->sunlit[0];
+}
+
 /** Give a cascade its receiver mask: the rows of its light space x and y and the first word of
  * the mask.
  *
@@ -239,6 +269,7 @@ done:
  * cache, culled by the receiver masks of the view when it has them.
  *
  * @param gpu The backend
+ * @param packet The packet
  * @param v The view
  * @param slot Slot of the view in the view buffer
  * @param index Index of the view in the packet
@@ -248,6 +279,7 @@ done:
  */
 static void box_gpu_cull_cascade(
     box_gpu_t *gpu,
+    const box_render_packet_t *packet,
     const box_render_view_t *v,
     int32_t slot,
     int32_t index,
@@ -258,12 +290,14 @@ static void box_gpu_cull_cascade(
     box_gpu_cull_t *c = gpu->cull;
     const box_gpu_cascade_plan_t *plan = box_gpu_shadow_plan(gpu, slot, cascade);
     uint32_t bounds = v->cull.bounds ? BOX_GPU_CULL_BOUNDS : 0;
-    int32_t r;
+    int32_t r, lit = v->sunlit_key ? v->sunlit_count : 0;
     for (r = 0; plan && r < plan->rects; r ++) {
         box_gpu_cull_desc_t *f = ecs_vec_append_t(NULL, &c->frustums, box_gpu_cull_desc_t);
         vec4 *m = ECS_CONST_CAST(vec4*, plan->frustum[r]);
-        box_gpu_cull_desc_init(f, v->view, slot, BOX_GPU_CASCADE_STATIC(cascade, r), index,
+        box_gpu_cull_desc_init(f, v->key, slot, BOX_GPU_CASCADE_STATIC(cascade, r), index,
             BOX_GPU_CULL_CASTERS | BOX_GPU_CULL_STATIC | (plan->whole ? 0 : BOX_GPU_CULL_SPARSE));
+        box_gpu_cull_desc_sunlit(f, packet, v->sunlit_first, lit);
+        f->apart = v->shadows.apart;
         f->lod = v->lod.levels > 1 ? plan->lod : plan->pixels;
         f->calm = plan->calm;
         f->ortho_height = plan->ortho_height;
@@ -276,8 +310,10 @@ static void box_gpu_cull_cascade(
     if (plan && plan->dynamic) {
         box_gpu_cull_desc_t *f = ecs_vec_append_t(NULL, &c->frustums, box_gpu_cull_desc_t);
         vec4 *m = ECS_CONST_CAST(vec4*, u->shadow_matrix[cascade]);
-        box_gpu_cull_desc_init(f, v->view, slot, cascade, index, BOX_GPU_CULL_CASTERS |
+        box_gpu_cull_desc_init(f, v->key, slot, cascade, index, BOX_GPU_CULL_CASTERS |
             BOX_GPU_CULL_DYNAMIC | (receivers >= 0 ? BOX_GPU_CULL_DEFERRED : 0));
+        box_gpu_cull_desc_sunlit(f, packet, v->sunlit_first, lit);
+        f->apart = v->shadows.apart;
         f->lod = v->lod.levels > 1 ? 0.0f : plan->pixels;
         f->calm = plan->calm;
         f->ortho_height = plan->ortho_height;
@@ -311,8 +347,8 @@ void box_gpu_cull_add(
     int32_t i, cascades = draws ? (int32_t)u->shadow_config[0] : 0;
     int32_t copies = cascades ? gpu->options.cull_copies : 0;
     box_gpu_cull_base_init(gpu, &base);
-    box_gpu_cull_desc_init(&view, v->view, slot, -1, index, draws ? 0 : BOX_GPU_CULL_EMPTY);
-    view.report = !v->target && v->view;
+    box_gpu_cull_desc_init(&view, v->key, slot, -1, index, draws ? 0 : BOX_GPU_CULL_EMPTY);
+    view.report = !v->target && v->view && !v->outer;
     float pixels = fabsf(lens->proj[1][1]) * (float)t->desc.render_height * 0.5f;
     if (v->lod.levels < 2 && box_render_view_cull_camera(v)->ortho) {
         view.lod = pixels;
@@ -323,6 +359,13 @@ void box_gpu_cull_add(
             lens->proj[1][1] * (float)t->desc.render_height * 0.5f, v->cull.min_dimension,
             !box_render_view_cull_camera(v)->ortho);
         view.flags |= v->cull.bounds && draws ? BOX_GPU_CULL_BOUNDS : 0;
+    }
+
+    if (v->cull.enabled && v->portal_count > 0 &&
+        v->portal_first + v->portal_count <= ecs_vec_count(&packet->portals))
+    {
+        view.portals = ecs_vec_get_t(&packet->portals, vec4, v->portal_first);
+        view.portal_count = v->portal_count;
     }
 
     if (v->cull.enabled && v->cull.occlusion) {
@@ -346,13 +389,16 @@ void box_gpu_cull_add(
     ecs_vec_clear(&c->frustums);
     *ecs_vec_append_t(NULL, &c->frustums, box_gpu_cull_desc_t) = view;
     for (i = 0; i < cascades; i ++) {
-        box_gpu_cull_cascade(gpu, v, slot, index, i, receivers, u);
+        box_gpu_cull_cascade(gpu, packet, v, slot, index, i, receivers, u);
     }
 
     const box_gpu_cascade_plan_t *first = box_gpu_shadow_plan(gpu, slot, 0);
     for (i = 0; first && i < copies; i ++) {
         box_gpu_cull_desc_t *copy = ecs_vec_append_t(NULL, &c->frustums, box_gpu_cull_desc_t);
-        box_gpu_cull_desc_init(copy, v->view, slot, cascades + i, index, BOX_GPU_CULL_CASTERS);
+        box_gpu_cull_desc_init(copy, v->key, slot, cascades + i, index, BOX_GPU_CULL_CASTERS);
+        box_gpu_cull_desc_sunlit(copy, packet, v->sunlit_first,
+            v->sunlit_key ? v->sunlit_count : 0);
+        copy->apart = v->shadows.apart;
         copy->lod = v->lod.levels > 1 ? 0.0f : first->pixels;
         if (v->cull.enabled) {
             copy->flags |= v->cull.bounds ? BOX_GPU_CULL_BOUNDS : 0;
@@ -385,22 +431,22 @@ void box_gpu_cull_reflect_add(
     mat4 view_proj,
     const float *camera,
     float pixels,
-    uint32_t exclude_page,
-    uint32_t exclude_slot)
+    const box_render_planar_t *rec)
 {
     box_gpu_cull_t *c = gpu->cull;
     const box_render_view_t *v = ecs_vec_get_t(&packet->views, box_render_view_t, index);
     box_gpu_cull_uniforms_t base;
     box_gpu_cull_desc_t f;
     box_gpu_cull_base_init(gpu, &base);
-    box_gpu_cull_desc_init(&f, v->view, slot, -1, index, BOX_GPU_CULL_REFLECT);
+    box_gpu_cull_desc_init(&f, v->key, slot, -1, index, BOX_GPU_CULL_REFLECT);
+    box_gpu_cull_desc_place(&f, packet, &rec->place);
     if (v->cull.enabled) {
         box_gpu_cull_desc_project(&f, view_proj, pixels, v->cull.min_dimension, true);
         f.flags |= v->cull.bounds ? BOX_GPU_CULL_BOUNDS : 0;
     }
 
-    c->exclude_page = exclude_page;
-    c->exclude_slot = exclude_slot;
+    c->exclude_page = rec->exclude_page;
+    c->exclude_slot = rec->exclude_slot;
     box_gpu_cull_lod_begin(c, v, camera, &base);
     box_gpu_cull_groups_add(gpu, packet, v->scene, &f, 1, &base, NULL, NULL);
     box_gpu_cull_lod_end(c);
@@ -484,6 +530,7 @@ void box_gpu_cull_casters_add(
 
             glm_vec3_copy(ECS_CONST_CAST(float*, tiles[i].position), f->frustum.light);
             f->frustum.light[3] = 1.0f;
+            box_gpu_cull_desc_sunlit(f, packet, tiles[i].lit_first, tiles[i].lit_count);
         }
     }
 
@@ -510,10 +557,28 @@ bool box_gpu_cull_capture_draws(
     return result;
 }
 
+bool box_gpu_cull_carried_draws(
+    box_gpu_t *gpu,
+    const box_render_batch_t *b,
+    ecs_entity_t scene,
+    int32_t sector)
+{
+    bool result = b->scene == scene && b->carried && b->view == -1 && b->blend == Opaque &&
+        box_render_is_mesh(b->pipeline) && b->instance_count && (sector < 0 ||
+        box_sector_owner_admits(b->sector, sector) || box_sector_owner_admits(b->sector, 0));
+    if (result) {
+        const box_gpu_batch_t *r = box_gpu_batch_resolved(gpu, b);
+        result = r && r->ready;
+    }
+
+    return result;
+}
+
 void box_gpu_cull_capture_cascade_add(
     box_gpu_t *gpu,
     const box_render_packet_t *packet,
     ecs_entity_t scene,
+    const box_render_place_t *place,
     mat4 view_proj)
 {
     box_gpu_cull_uniforms_t base;
@@ -521,6 +586,7 @@ void box_gpu_cull_capture_cascade_add(
     box_gpu_cull_base_init(gpu, &base);
     box_gpu_cull_desc_init(&f, 0, 0, 0, -1, BOX_GPU_CULL_BAKE | BOX_GPU_CULL_CASTERS |
         (box_gpu_cull_scene_bounds(packet, scene) ? BOX_GPU_CULL_BOUNDS : 0));
+    box_gpu_cull_desc_place(&f, packet, place);
     box_gpu_cull_desc_project(&f, view_proj, 0, 0, true);
     box_gpu_cull_groups_add(gpu, packet, scene, &f, 1, &base, NULL, NULL);
 }

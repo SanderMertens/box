@@ -1064,7 +1064,8 @@ done:
 /** Get whether a format has a depth aspect.
  *
  * @param format The format
- * @return true for a depth or depth stencil format
+ * @return true for a depth or depth stencil format, whose views take the depth aspect (format
+ *     Undefined, as BOX_GPU_DEPTH_FORMAT has stencil)
  */
 static bool box_gpu_format_depth(
     WGPUTextureFormat format)
@@ -1121,12 +1122,13 @@ WGPUTextureView box_gpu_placeholder_view(
             &extent);
     }
 
+    bool depth = box_gpu_format_depth(key.desc.format);
     key.view = wgpuTextureCreateView(key.texture, &(WGPUTextureViewDescriptor){
-        .format = key.desc.format,
+        .format = depth ? WGPUTextureFormat_Undefined : key.desc.format,
         .dimension = key.desc.dimension,
         .mipLevelCount = 1,
         .arrayLayerCount = volume ? 1 : layers,
-        .aspect = box_gpu_format_depth(key.desc.format)
+        .aspect = depth
             ? WGPUTextureAspect_DepthOnly : WGPUTextureAspect_All
     });
     ecs_vec_append_t(NULL, &gpu->placeholders, box_gpu_placeholder_entry_t)[0] = key;

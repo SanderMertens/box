@@ -126,12 +126,15 @@ typedef struct box_gpu_cull_history_t {
 #define BOX_GPU_INDIRECT_ARGS (5)
 
 /** Words of the arguments of a draw of the cull pass: its indexed indirect draw arguments, then
- * the surface asset base of its mesh, which the cull pass writes with baseVertex into the visible
- * entries of the draw (box_gpu_visible_t, ARGS of cull.wgsl) */
-#define BOX_GPU_DRAW_ARGS (6)
+ * the surface asset base of its mesh and the owner code of its batch, which the cull pass writes
+ * with baseVertex into the visible entries of the draw (box_gpu_visible_t, ARGS of cull.wgsl) */
+#define BOX_GPU_DRAW_ARGS (7)
 
 /** Word of the surface asset base in the arguments of a draw */
 #define BOX_GPU_DRAW_ASSETS (5)
+
+/** Word of the owner code of the batch in the arguments of a draw (box_render_batch_t.sector) */
+#define BOX_GPU_DRAW_OWNER (6)
 
 /** Scan words of a workgroup of a parallel dispatch: two mask words and its count or offset */
 #define BOX_GPU_CULL_SCAN_WORDS (3)
@@ -148,6 +151,13 @@ typedef struct box_gpu_cull_history_t {
 /** Bytes of the frustums of a cull group in the uniforms, a multiple of the uniform stride */
 #define BOX_GPU_CULL_FRUSTUMS_SIZE \
     ((uint32_t)sizeof(box_gpu_cull_frustum_t) * BOX_GPU_CULL_GROUP_VIEWS)
+
+/** vec4 of the portal visibility blocks of a cull group in the uniforms, as the portals array
+ * of cull.wgsl; the first is unused, so 0 stands for a frustum without a block */
+#define BOX_GPU_CULL_PORTALS (2048)
+
+/** Bytes of the portal visibility blocks of a cull group, a multiple of the uniform stride */
+#define BOX_GPU_CULL_PORTALS_SIZE ((uint32_t)sizeof(vec4) * BOX_GPU_CULL_PORTALS)
 
 /** A frustum the cull pass tests instances against: a view, or a cascade of its shadows */
 typedef struct box_gpu_cull_view_t {
@@ -312,8 +322,10 @@ typedef struct box_gpu_cull_job_t {
                                      *   batch with a WindSway move at most, which the world box
                                      *   of each instance grows by; 0 for other batches */
     float range[4];                 /**< DrawRange near, far and fade, all 0 for none: instances out
-                                     *   of range of the uniforms' camera are culled; w: levels a
-                                     *   level job adds to the camera's level, without crossfade */
+                                     *   of range of the uniforms' camera are culled; w the owner
+                                     *   code of the batch (box_render_batch_t.sector), in a level
+                                     *   job the levels it adds to the camera's level, without
+                                     *   crossfade */
     uint32_t surfaces;              /**< 1 for a batch whose bounds hold those of the parametric
                                      *   surfaces of its instances: an instance with a surface is
                                      *   tested with its own local bounds, 0 for the others */
@@ -372,7 +384,9 @@ typedef struct box_gpu_cull_frustum_t {
     vec4 size;                      /**< Pixels per unit at w 1, smallest size, w guard, unused */
     uint32_t flags[4];              /**< First word of its counters in the argument buffer,
                                      *   set by the upload, its flags, the first word of its
-                                     *   receiver mask plus one (0 for none), unused */
+                                     *   receiver mask plus one (0 for none), the first vec4 of
+                                     *   its portal visibility block in the portals of the group
+                                     *   (0 for none) */
     vec4 light;                     /**< World position of the light of a shadow tile, w 1, w 0
                                      *   for a frustum without a light */
     vec4 axes[2];                   /**< Rows of the light space x and y of a cascade with a
@@ -395,6 +409,17 @@ typedef struct box_gpu_cull_desc_t {
                                      *   dynamic casters (box_gpu_shadow_dynamic) */
     bool report;                    /**< Its counts become the CullStatus of the view */
     box_gpu_cull_frustum_t frustum; /**< Its planes and smallest size */
+    const vec4 *portals;            /**< Portal visibility block of a view that culls by
+                                     *   portals, in the packet, NULL for none */
+    int32_t portal_count;           /**< vec4 of that block */
+    const bool *sunlit;             /**< Per sector of the portal index whether the sun lights it,
+                                     *   for a cascade of a view that does not see the outdoors,
+                                     *   or whether the light of a shadow tile lights it; the
+                                     *   frustum skips the casters of other sectors; NULL for
+                                     *   none */
+    int32_t sunlit_count;           /**< Sectors of those flags */
+    bool apart;                     /**< It is a cascade of the own sun of an apart sector, which
+                                     *   skips the casters of the outdoors too */
 } box_gpu_cull_desc_t;
 
 /** Uniforms of one cull dispatch, as in Cull of cull.wgsl; the frustums of its group are
@@ -425,6 +450,8 @@ typedef struct box_gpu_cull_group_t {
     int32_t first_dispatch;         /**< First of its dispatches */
     int32_t dispatch_count;         /**< Its dispatches, parallel jobs and ordered ones */
     uint32_t frustums;              /**< Byte offset of its frustums in the uniform buffer */
+    uint32_t portals;               /**< Byte offset of the portal visibility blocks of its
+                                     *   frustums in the uniform buffer, 0 without any */
     bool occlusion;                 /**< A frustum has a history: an early and a late phase */
     box_gpu_cull_uniforms_t base;   /**< Uniforms of its view: view projection and pyramid */
     WGPUBindGroup history;          /**< History and pyramid of its view, or the empty ones */
@@ -632,7 +659,8 @@ typedef struct box_gpu_receivers_t {
     uint32_t rows;                  /**< Rows of the texture */
     WGPUTexture depth;              /**< Depth the blended surfaces of a view draw into
                                      *   (box_gpu_receivers_depth) */
-    WGPUTextureView depth_view;     /**< View of that depth */
+    WGPUTextureView depth_view;     /**< View of its depth aspect, which the masks sample */
+    WGPUTextureView depth_attachment; /**< View of its depth and stencil the draws render into */
     uint32_t depth_width;           /**< Width of that depth */
     uint32_t depth_height;          /**< Height of that depth */
     WGPUTexture no_depth;           /**< Depth the fill pass binds */
@@ -1069,7 +1097,8 @@ void box_gpu_cull_add(
     const box_gpu_view_uniforms_t *u);
 
 /** Add the cull view of a planar reflection of a view, a group of its own: the 3D meshes of the
- * scene of the view and of the view itself that are not transmissive, but the shape of the plane.
+ * scene of the view and of the view itself that are not transmissive, but the shape of the plane
+ * and what the sectors its place does not show own.
  *
  * They are tested against the mirrored frustum and the smallest size of the view, not by occlusion.
  * The levels of detail of the view are picked by the distance from the mirrored camera.
@@ -1081,8 +1110,7 @@ void box_gpu_cull_add(
  * @param view_proj World to clip space of the reflection, with its oblique near plane
  * @param camera World position of the mirrored camera
  * @param pixels Pixels per unit at w 1 of the reflection image
- * @param exclude_page Handle of the instance page of the shape of the plane, 0 for none
- * @param exclude_slot Slot of that shape in the page
+ * @param rec The planar reflection
  */
 void box_gpu_cull_reflect_add(
     box_gpu_t *gpu,
@@ -1092,8 +1120,7 @@ void box_gpu_cull_reflect_add(
     mat4 view_proj,
     const float *camera,
     float pixels,
-    uint32_t exclude_page,
-    uint32_t exclude_slot);
+    const box_render_planar_t *rec);
 
 /** Add the tiles of a shadow atlas as cull groups of shadow casters of its scene, at most
  * BOX_GPU_CULL_GROUP_VIEWS frustums per group; octant o of tile i is cascade
@@ -1240,13 +1267,40 @@ uint32_t box_gpu_batch_slots(
  * @param gpu The backend
  * @param packet The packet
  * @param scene Scene of the captures
+ * @param place The sectors the captures show
  * @param view_proj World to clip space of the cascade
  */
 void box_gpu_cull_capture_cascade_add(
     box_gpu_t *gpu,
     const box_render_packet_t *packet,
     ecs_entity_t scene,
+    const box_render_place_t *place,
     mat4 view_proj);
+
+/** Give a frustum the sectors a place shows, so that it skips what other sectors own.
+ *
+ * @param desc The frustum
+ * @param packet The packet
+ * @param place The place
+ */
+void box_gpu_cull_desc_place(
+    box_gpu_cull_desc_t *desc,
+    const box_render_packet_t *packet,
+    const box_render_place_t *place);
+
+/** Check whether a frustum skips a batch because it has sunlit flags and none of the sectors of
+ * the batch is flagged: a shadow cascade or tile whose light lights none of them, or an image
+ * whose place shows none.
+ *
+ * Never for what a single view owns, and for what the outdoors owns only with apart set.
+ *
+ * @param b The batch
+ * @param f The frustum
+ * @return Whether the frustum skips the batch
+ */
+bool box_gpu_cull_sunless(
+    const box_render_batch_t *b,
+    const box_gpu_cull_desc_t *f);
 
 /** Check whether a probe capture draws a batch.
  *
@@ -1262,6 +1316,23 @@ bool box_gpu_cull_capture_draws(
     const box_render_batch_t *b,
     ecs_entity_t scene,
     int32_t cascade);
+
+/** Check whether the captures of a sector grid draw a batch.
+ *
+ * @param gpu The backend
+ * @param b The batch
+ * @param scene Scene of the captures
+ * @param sector Index of the sector of the grid, whose owner code or the outdoors' the batch must
+ * belong to (box_sector_owner_admits): the room sees the outdoors through its doors, never a
+ * sector at its own place. -1 for any
+ * @return Whether the batch has opaque meshes of the scene that a mover carries, and the
+ * backend has its mesh and storage instance buffer
+ */
+bool box_gpu_cull_carried_draws(
+    box_gpu_t *gpu,
+    const box_render_batch_t *b,
+    ecs_entity_t scene,
+    int32_t sector);
 
 /** Record the dispatches of every cull view in one compute pass.
  *
@@ -1371,12 +1442,14 @@ void box_gpu_receivers_upload(
  * @param gpu The backend
  * @param width Width of the depth of the view
  * @param height Height of the depth of the view
- * @return The depth to draw the blended surfaces into
+ * @param attachment Receives the view to draw the blended surfaces into
+ * @return The view of that depth the masks sample
  */
 WGPUTextureView box_gpu_receivers_depth(
     box_gpu_t *gpu,
     uint32_t width,
-    uint32_t height);
+    uint32_t height,
+    WGPUTextureView *attachment);
 
 /** Record the passes that fill the masks of a view in the receivers texture.
  *
@@ -1736,6 +1809,24 @@ void box_gpu_cull_build_fini(
  */
 void box_gpu_cull_pages_fini(
     ecs_vec_t *pages);
+
+/** Write the portal visibility blocks of the frustums of a cull group to the uniform data, one
+ * after the other behind an unused vec4, and where each starts into its frustum.
+ *
+ * A block that does not fit is left out: its view then culls by its frustum only.
+ *
+ * @param c The cull state
+ * @param frustums The frustums
+ * @param count Frustums
+ * @param offset Byte offset of the blocks in the uniform data, unused without blocks
+ * @param block Frustums as the shader reads them, whose flags are written
+ */
+void box_gpu_cull_portals(
+    box_gpu_cull_t *c,
+    const box_gpu_cull_desc_t *frustums,
+    int32_t count,
+    uint32_t offset,
+    box_gpu_cull_frustum_t *block);
 
 /** Get the uniform frustums of a cull group, and count its views in the plan key and the view
  * index of the target.

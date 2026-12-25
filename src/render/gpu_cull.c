@@ -51,7 +51,7 @@ void box_gpu_cull_init(
     ecs_os_mutex_lock(gpu->lock);
     gpu->cull = c;
     ecs_os_mutex_unlock(gpu->lock);
-    WGPUBindGroupLayoutEntry entries[8] = {
+    WGPUBindGroupLayoutEntry entries[9] = {
         box_gpu_entry_dynamic(0, WGPUShaderStage_Compute, sizeof(box_gpu_cull_uniforms_t)),
         box_gpu_entry_readonly(1, WGPUShaderStage_Compute, 0),
         box_gpu_entry_storage(2, WGPUShaderStage_Compute),
@@ -60,7 +60,8 @@ void box_gpu_cull_init(
             WGPUTextureViewDimension_2D),
         box_gpu_entry_readonly(5, WGPUShaderStage_Compute, 0),
         box_gpu_entry_storage(6, WGPUShaderStage_Compute),
-        box_gpu_entry_dynamic(7, WGPUShaderStage_Compute, BOX_GPU_CULL_FRUSTUMS_SIZE)
+        box_gpu_entry_dynamic(7, WGPUShaderStage_Compute, BOX_GPU_CULL_FRUSTUMS_SIZE),
+        box_gpu_entry_dynamic(14, WGPUShaderStage_Compute, BOX_GPU_CULL_PORTALS_SIZE)
     };
     int32_t i;
     box_gpu_instance_layouts_init(gpu);
@@ -77,7 +78,7 @@ void box_gpu_cull_init(
         .size = sizeof(box_render_transform_t)
     });
     c->layout = box_gpu_bind_layout_create(gpu,
-        &(WGPUBindGroupLayoutDescriptor){ .entryCount = 8, .entries = entries });
+        &(WGPUBindGroupLayoutDescriptor){ .entryCount = 9, .entries = entries });
     box_gpu_hiz_init(gpu);
     box_gpu_receivers_init(gpu);
     WGPUBindGroupLayout groups[3] = { c->layout, gpu->transform_layout, c->history_layout };
@@ -475,7 +476,7 @@ static void box_gpu_cull_page_upload(
         (uint64_t)lists * sizeof(uint32_t), WGPUBufferUsage_Storage, BOX_GPU_CULL_MIN_SIZE);
     scan_new = box_gpu_buffer_reserve(gpu, &pp->scan, &pp->scan_size,
         (uint64_t)pg->scan_used * sizeof(uint32_t), WGPUBufferUsage_Storage, BOX_GPU_CULL_MIN_SIZE);
-    WGPUBindGroupEntry entries[8] = {
+    WGPUBindGroupEntry entries[9] = {
         { .binding = 0, .buffer = plan->uniforms, .size = sizeof(box_gpu_cull_uniforms_t) },
         { .binding = 1, .buffer = plan->jobs, .size = plan->jobs_size },
         { .binding = 2, .buffer = pg->visible, .size = pg->visible_size },
@@ -483,9 +484,10 @@ static void box_gpu_cull_page_upload(
         { .binding = 4, .textureView = c->receivers.view },
         { .binding = 5, .buffer = pp->lists, .size = pp->lists_size },
         { .binding = 6, .buffer = pp->scan, .size = pp->scan_size },
-        { .binding = 7, .buffer = plan->uniforms, .size = BOX_GPU_CULL_FRUSTUMS_SIZE }
+        { .binding = 7, .buffer = plan->uniforms, .size = BOX_GPU_CULL_FRUSTUMS_SIZE },
+        { .binding = 14, .buffer = plan->uniforms, .size = BOX_GPU_CULL_PORTALS_SIZE }
     };
-    box_gpu_group_get(gpu, &pp->group, c->layout, entries, 8);
+    box_gpu_group_get(gpu, &pp->group, c->layout, entries, 9);
 
     if (lists) {
         box_gpu_write_changed(gpu, &pp->list_written, lists_new, pp->lists, 0,
@@ -882,7 +884,7 @@ void box_gpu_cull_upload(
     size_t jobs = (size_t)ecs_vec_count(&c->job_data) * sizeof(box_gpu_cull_job_t);
     size_t args = (size_t)ecs_vec_count(&c->arg_data) * sizeof(uint32_t);
     bool uniforms_new = box_gpu_buffer_reserve(gpu, &plan->uniforms, &plan->uniforms_size,
-        uniforms > BOX_GPU_CULL_FRUSTUMS_SIZE ? uniforms : BOX_GPU_CULL_FRUSTUMS_SIZE,
+        uniforms > BOX_GPU_CULL_PORTALS_SIZE ? uniforms : BOX_GPU_CULL_PORTALS_SIZE,
         WGPUBufferUsage_Uniform, BOX_GPU_CULL_MIN_SIZE);
     bool jobs_new = box_gpu_buffer_reserve(gpu, &plan->jobs, &plan->jobs_size, jobs,
         WGPUBufferUsage_Storage, BOX_GPU_CULL_MIN_SIZE);
@@ -927,6 +929,7 @@ done:
  * @param page Page whose bind group is group 0
  * @param uniform Byte offset of the uniforms of the dispatch
  * @param frustums Byte offset of the frustums of its cull group
+ * @param portals Byte offset of the portal visibility blocks of its cull group
  * @param buffer Instance page bound as group 1
  * @param any Whether any page will do, for a dispatch that reads no instances
  * @param history Group 2
@@ -940,6 +943,7 @@ static bool box_gpu_cull_run(
     uint32_t page,
     uint32_t uniform,
     uint32_t frustums,
+    uint32_t portals,
     uint32_t buffer,
     bool any,
     WGPUBindGroup history,
@@ -948,7 +952,7 @@ static bool box_gpu_cull_run(
 {
     box_gpu_cull_t *c = gpu->cull;
     WGPUBindGroup instances = any ? bound[0] : NULL;
-    uint32_t offsets[2] = { uniform, frustums };
+    uint32_t offsets[3] = { uniform, frustums, portals };
     if (!instances) {
         instances = box_gpu_instance_group(gpu, buffer, NULL, false);
     }
@@ -958,7 +962,7 @@ static bool box_gpu_cull_run(
     }
 
     box_gpu_compute_bind_group(pass, 0, ecs_vec_get_t(&c->pages,
-        box_gpu_cull_page_t, (int32_t)page)->plans[c->plan].group.group, 2, offsets);
+        box_gpu_cull_page_t, (int32_t)page)->plans[c->plan].group.group, 3, offsets);
     if (instances != bound[0]) {
         box_gpu_compute_bind_group(pass, 1, instances, 0, NULL);
         gpu->pending.instance_binds ++;
@@ -1085,8 +1089,9 @@ static void box_gpu_cull_dispatches(
                 box_gpu_compute_bind_pipeline(pass, bound);
             }
 
-            if (box_gpu_cull_run(gpu, pass, dp->page, dp->uniform, g->frustums, dp->buffer,
-                false, dp->history ? dp->history : g->history, groups, instances) && views)
+            if (box_gpu_cull_run(gpu, pass, dp->page, dp->uniform, g->frustums, g->portals,
+                dp->buffer, false, dp->history ? dp->history : g->history, groups,
+                instances) && views)
             {
                 gpu->pending.cull_dispatches ++;
             }
@@ -1109,8 +1114,8 @@ static void box_gpu_cull_dispatches(
             box_gpu_compute_bind_pipeline(pass, bound);
         }
 
-        if (box_gpu_cull_run(gpu, pass, r->page, r->uniform, g->frustums, r->buffer, false,
-            r->history, groups, instances) && views)
+        if (box_gpu_cull_run(gpu, pass, r->page, r->uniform, g->frustums, g->portals,
+            r->buffer, false, r->history, groups, instances) && views)
         {
             gpu->pending.cull_dispatches ++;
             gpu->pending.cull_instance_dispatches ++;
@@ -1136,8 +1141,8 @@ static void box_gpu_cull_dispatches(
                 bound = pipeline;
             }
 
-            if (box_gpu_cull_run(gpu, pass, t->page, t->uniform, g->frustums, t->buffer, true,
-                g->history, groups, instances) && views)
+            if (box_gpu_cull_run(gpu, pass, t->page, t->uniform, g->frustums, g->portals,
+                t->buffer, true, g->history, groups, instances) && views)
             {
                 gpu->pending.cull_dispatches ++;
             }
@@ -1163,8 +1168,8 @@ static void box_gpu_cull_dispatches(
                 box_gpu_compute_bind_pipeline(pass, bound);
             }
 
-            if (box_gpu_cull_run(gpu, pass, l->page, l->uniform, g->frustums, l->buffer, false,
-                g->history, groups, instances) && views)
+            if (box_gpu_cull_run(gpu, pass, l->page, l->uniform, g->frustums, g->portals,
+                l->buffer, false, g->history, groups, instances) && views)
             {
                 gpu->pending.cull_dispatches ++;
             }

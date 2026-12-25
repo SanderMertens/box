@@ -18,6 +18,12 @@ typedef struct box_gpu_lights_t {
     WGPUBuffer none;                /**< Light buffer of a view whose light buffer is missing */
     WGPUBuffer no_probes;           /**< Reflection probe buffer of a cluster pass without probes */
     WGPUBuffer no_clips;            /**< Clip buffer of the views while no element clips */
+    WGPUBuffer sector_buffer;       /**< Shading blocks of the sectors of the views of a target,
+                                     *   BOX_GPU_SECTORS_SIZE per slot of the view buffer */
+    int32_t sector_capacity;        /**< Views the sector buffer holds */
+    WGPUBuffer no_sectors;          /**< Zero shading block, bound by views without sectors */
+    ecs_vec_t sector_views;         /**< const box_render_view_t*, the view of each slot of the
+                                     *   sector buffer in this target */
 } box_gpu_lights_t;
 
 /** Mip levels of a window of the baked cookie of clouds, down to one texel */
@@ -289,6 +295,17 @@ WGPUBindGroup box_gpu_light_group(
     box_gpu_group_t *slot,
     WGPUTextureView ao,
     const box_gpu_snapshot_t *snapshot);
+
+/** Write the shading blocks of the sectors of the views of a target (box_render_view_t
+ * sector_first) into the sector buffer, a slot per view in the order the views were written into
+ * the view buffer, and a zero header for a view without one.
+ *
+ * @param gpu The backend
+ * @param packet The packet
+ */
+void box_gpu_light_sectors(
+    box_gpu_t *gpu,
+    const box_render_packet_t *packet);
 
 #endif
 

@@ -1,0 +1,79 @@
+// Sectors that stream their content, for the box.portal tests. Seen from above, x to the right
+// and z up:
+//
+//   z 20 +---------+
+//        |  annex  |
+//   z 10 +---[]----+---------+
+//        |  hall   [] vault  |
+//   z  0 +---------+---------+
+//       x -5       5        15
+//
+// The hall is always there. The vault streams VaultContent, three entities a frame, behind a door
+// asked open that waits for it and shows its state on a lamp. The annex streams AnnexContent
+// behind a bare opening. A meter on the vault follows its StreamingStatus.
+include door
+
+using box.transform
+using box.geometry
+using box.view
+using box.portal
+using box.streaming
+
+prefab VaultContent {
+  desk { Position: {8, 0.5, 2}; Box: {1.5, 1, 0.8} }
+  shelf {
+    Position: {14, 1, 8}
+    Box: {0.5, 2, 2}
+    top { Position: {0, 1.05, 0}; Box: {0.5, 0.1, 2} }
+  }
+
+  for i in 0..6 {
+    "crate_{i}" { Position: {7 + i, 0.25, 9}; Box: {0.5, 0.5, 0.5} }
+  }
+}
+
+prefab AnnexContent {
+  bench { Position: {0, 0.3, 15}; Box: {2, 0.6, 0.6} }
+}
+
+// A meter that follows the StreamingStatus of the sector it is added to: its height is the
+// progress, its x 1 while the sector is Loaded
+template StreamMeter {
+  const status = this[StreamingStatus]
+  const loaded: f32 = match status.state {
+    Loaded: 1
+    _: 0
+  }
+
+  meter { Position: {loaded, status.progress, 0} }
+}
+
+streaming {
+  hall {
+    Sector
+    AreaVolume: {shape: [{-5, 0}, {5, 0}, {5, 10}, {-5, 10}], height: 3}
+  }
+  vault {
+    Sector
+    AreaVolume: {shape: [{5, 0}, {15, 0}, {15, 10}, {5, 10}], height: 3}
+    StreamingSource: {prefab: VaultContent, budget: 3}
+    StreamMeter: {}
+  }
+  annex {
+    Sector
+    AreaVolume: {shape: [{-5, 10}, {5, 10}, {5, 20}, {-5, 20}], height: 3}
+    StreamingSource: {prefab: AnnexContent}
+  }
+
+  hall_vault {
+    Position: {5, 1.3, 5}
+    Portal
+    AreaRect: {size: {2, 2.6}, normal: {1, 0, 0}}
+    PortalDoor: {open: true, status_lamp: true}
+  }
+  hall_annex {
+    Position: {0, 1.3, 10}
+    Portal
+    AreaRect: {size: {2, 2.6}, normal: {0, 0, 1}}
+  }
+}

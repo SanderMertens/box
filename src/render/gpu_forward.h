@@ -1,6 +1,7 @@
 /**
  * @file render/gpu_forward.h
- * @brief Forward pipeline functions shared by gpu_forward.c and gpu_draw.c.
+ * @brief Forward pipeline and depth prepass functions shared by gpu_forward.c, gpu_prepass.c
+ * and gpu_draw.c.
  */
 
 #ifndef BOX_RENDER_GPU_FORWARD_H
@@ -33,6 +34,16 @@ typedef enum box_gpu_depth_mode_t {
 bool box_gpu_prepass_draws(
     const box_render_batch_t *b);
 
+/** What a depth prepass pipeline tests: nothing but the depth */
+#define BOX_GPU_PREPASS_PLAIN (0u)
+
+/** It also draws only where the stencil holds the portal region of the reference
+ * (box_gpu_portal_stencil_test) */
+#define BOX_GPU_PREPASS_PORTAL (1u)
+
+/** It tests that region and cuts the fragments behind the near clip of a view through a warp */
+#define BOX_GPU_PREPASS_CUT (2u)
+
 /** Get the depth prepass pipeline of a batch the prepass draws, created on first use in the
  * forward cache from the mesh shader of the batch, so a recompiled or released mesh shader
  * empties it too.
@@ -40,12 +51,14 @@ bool box_gpu_prepass_draws(
  * @param gpu The backend
  * @param b The batch, box_gpu_prepass_draws
  * @param count Format of the overdraw count target, Undefined for a depth only prepass
+ * @param test BOX_GPU_PREPASS_* value
  * @return The pipeline, NULL without a mesh shader
  */
 WGPURenderPipeline box_gpu_prepass_pipeline(
     box_gpu_t *gpu,
     const box_render_batch_t *b,
-    WGPUTextureFormat count);
+    WGPUTextureFormat count,
+    uint32_t test);
 
 /** Get the probe pipeline of a transmissive batch, created on first use: the vertex stage of its
  * depth module, tested Greater against the forward depth without writing it or its color target,
@@ -91,25 +104,29 @@ bool box_gpu_poolable(
  * @param format The format of the color target
  * @param b The batch, box_gpu_poolable
  * @param equal Whether the view draws a depth prepass
+ * @param portal Whether it tests the portal region of the stencil
  * @return The pipeline, NULL for a batch that does not pool or until it exists
  */
 WGPURenderPipeline box_gpu_forward_pipeline_pooled(
     box_gpu_t *gpu,
     WGPUTextureFormat format,
     const box_render_batch_t *b,
-    bool equal);
+    bool equal,
+    bool portal);
 
 /** Get the pooled variant of the depth prepass pipeline of a batch (vs_depth_pool).
  *
  * @param gpu The backend
  * @param b The batch, box_gpu_poolable
  * @param count Format of the overdraw count target, Undefined for a depth only prepass
+ * @param test BOX_GPU_PREPASS_* value
  * @return The pipeline, NULL for a batch that does not pool or until it exists
  */
 WGPURenderPipeline box_gpu_prepass_pipeline_pooled(
     box_gpu_t *gpu,
     const box_render_batch_t *b,
-    WGPUTextureFormat count);
+    WGPUTextureFormat count,
+    uint32_t test);
 
 /** Format of the outline mask of a view (gpu_outline.c): red where an outlined mesh covers,
  * green where an active one does, blue where one is in front of the depth of the view */
@@ -151,6 +168,46 @@ void box_gpu_draw_prewarm(
     WGPUTextureFormat format,
     const box_render_view_t *v,
     bool prepass);
+
+/** Check whether a view draws a depth prepass: it is lit with LightSettings.depth_prepass, not
+ * WireframeOnly, its camera has a depth range and it draws an opaque or alpha tested mesh with a
+ * mesh shader. A batch it skips by its bounds counts, so the bounds never change its passes.
+ *
+ * @param gpu The backend
+ * @param packet The packet
+ * @param v The view
+ * @param slot Slot of the view in the view buffer
+ * @return Whether the view draws its opaque meshes depth only before its forward pass
+ */
+bool box_gpu_draw_prepasses(
+    box_gpu_t *gpu,
+    const box_render_packet_t *packet,
+    const box_render_view_t *v,
+    int32_t slot);
+
+/** Record a depth prepass of a view: its opaque and alpha tested mesh draws, depth only. The
+ * grass blades are left to its forward pass (box_gpu_grass_draw).
+ *
+ * @param gpu The backend
+ * @param t The target
+ * @param encoder The encoder of the frame
+ * @param packet The packet
+ * @param v The view
+ * @param group The bind group of the view
+ * @param slot Slot of the view in the view buffer
+ * @param late Whether it loads the depth of the early prepass and draws the late arguments of
+ * a view that culls by occlusion, else it clears the depth and draws the early arguments, the
+ * only ones of a view without occlusion
+ */
+void box_gpu_draw_prepass(
+    box_gpu_t *gpu,
+    box_gpu_target_t *t,
+    WGPUCommandEncoder encoder,
+    const box_render_packet_t *packet,
+    const box_render_view_t *v,
+    WGPUBindGroup group,
+    int32_t slot,
+    bool late);
 
 /** Get the dynamic offset of the DrawKind a batch draws with in the material or blend group.
  *
@@ -201,6 +258,26 @@ WGPURenderPipeline box_gpu_terrain_bake_pipeline(
     box_gpu_t *gpu,
     const box_render_batch_t *b,
     const box_gpu_layout_t *layout);
+
+/** Get the forward pipeline of a color format and the state of a batch, as
+ * box_gpu_forward_pipeline, that may test the portal region of the stencil of its view.
+ *
+ * @param gpu The backend
+ * @param format The format of the color target
+ * @param b The batch
+ * @param equal Whether the pipeline draws after a depth prepass (box_gpu_forward_pipeline)
+ * @param mirrored Whether the view is mirrored, so the front faces of the image wind clockwise
+ * @param portal Whether it draws only where the stencil holds the portal region of the
+ * reference (box_gpu_portal_stencil_test); water of the outdoors also only where it is not dry
+ * @return The pipeline, NULL as box_gpu_forward_pipeline
+ */
+WGPURenderPipeline box_gpu_forward_pipeline_tested(
+    box_gpu_t *gpu,
+    WGPUTextureFormat format,
+    const box_render_batch_t *b,
+    bool equal,
+    bool mirrored,
+    bool portal);
 
 /** Get a pipeline of the material cache of a terrain batch, created on first use in the forward
  * cache, of the module of the forward pipeline of the batch.

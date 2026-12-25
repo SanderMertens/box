@@ -257,6 +257,10 @@ void box_draws_material(
     out->uv[3] = uv ? uv->offset_y : 0.0f;
     out->ids[0] = material->clip > 0 ? (uint32_t)material->clip : 0u;
     out->ids[1] = material->rank;
+    out->plane[0] = material->plane > 0 ? (uint32_t)material->plane : 0u;
+    out->plane[1] = 0u;
+    out->plane[2] = 0u;
+    out->plane[3] = 0u;
     if (material->inherited || material->tint || material->shape2d) {
         box_draws_material_mixed(out, linear, material, base);
     }
@@ -522,20 +526,7 @@ done:
     return;
 }
 
-/** Pack a WaterCaustics into the caustics words of a Water record, which hold the Fresnel of a
- * record without Water: its strength when positive and finite, the inverse of its scale and its
- * depth (at least BOX_RENDER_CAUSTICS_MIN), its water frame and its phase at the time.
- *
- * Without one or without a strength the words are 0, which draws as without one.
- *
- * @param out The record
- * @param caustics The component, NULL for none
- * @param flow The WaterFlow of the Water its frame moves with, NULL for none
- * @param frame Offset of its water frame in cells, wrapped
- * @param origin Render origin, which the frame moves back by
- * @param time Total render time the phase is computed at
- */
-static void box_draws_water_caustics_pack(
+void box_draws_water_caustics_pack(
     box_render_material_t *out,
     const WaterCaustics *caustics,
     const WaterFlow *flow,
@@ -917,6 +908,10 @@ void box_draws_material_pack(
             out->uv[1] /= out->mapping_size;
             out->mapping_size = 0.0f;
         }
+    }
+
+    if (material->mapping && material->mapping->mode == MappingScreen) {
+        out->mapping = BOX_RENDER_MAPPING_SCREEN;
     }
 
     if (material->mapping && material->mapping->mode == MappingFit) {
@@ -1349,7 +1344,7 @@ uint32_t box_draws_shading_request(
     ecs_iter_t it;
     int32_t i;
     if (mapping && mapping->mode != MappingUv && mapping->mode != MappingFit &&
-        isfinite(mapping->blend) &&
+        mapping->mode != MappingScreen && isfinite(mapping->blend) &&
         mapping->blend >= 0.5f / 65535.0f)
     {
         result |= BOX_RENDER_FEATURE_TRIPLANAR;
@@ -1571,6 +1566,7 @@ void box_draws_batch_record(
     out->water = b->key.water;
     out->shadow = b->key.shadow;
     out->fixture = b->key.fixture;
+    out->owner = b->key.owner;
     out->bake = b->key.bake;
     out->surface = b->key.surface;
     out->box_shadow = b->key.box_shadow;

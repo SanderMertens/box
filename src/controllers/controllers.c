@@ -8,6 +8,10 @@
 #include "../transform/transform.h"
 
 ECS_COMPONENT_DECLARE(ControllerActionMap);
+ECS_TAG_DECLARE(Climbable);
+ECS_TAG_DECLARE(TriangleCollider);
+ECS_TAG_DECLARE(Vessel);
+ECS_TAG_DECLARE(VesselRouteBound);
 ECS_COMPONENT_DECLARE(ControllerRest);
 ECS_COMPONENT_DECLARE(ControllerScratch);
 
@@ -56,7 +60,7 @@ typedef struct box_controller_component_t {
     box_controller_kind_t kind; /**< The kind */
     ecs_size_t size;            /**< Size of the component */
     int32_t actions;            /**< Offset of the scope of the actions in the component */
-    int32_t turn;               /**< Offset of the ControllerTurn in the component */
+    int32_t turn;               /**< Offset of the ControllerTurn in the component, -1 without */
 } box_controller_component_t;
 
 /** The components of the kinds of controller, indexed by box_controller_kind_t */
@@ -66,8 +70,15 @@ static const box_controller_component_t box_controller_components[BoxControllerK
         (int32_t)offsetof(CameraController, turn) },
     [BoxControllerFirstPerson] = { BoxControllerFirstPerson, ECS_SIZEOF(FirstPersonController),
         (int32_t)offsetof(FirstPersonController, actions),
-        (int32_t)offsetof(FirstPersonController, turn) }
+        (int32_t)offsetof(FirstPersonController, turn) },
+    [BoxControllerVessel] = { BoxControllerVessel, ECS_SIZEOF(VesselSeat),
+        (int32_t)offsetof(VesselSeat, actions), -1 }
 };
+
+/* The actions of every kind fit the action arrays of a map */
+typedef char box_controller_actions_check_t[
+    (int32_t)BoxVesselActionCount <= BOX_CONTROLLER_ACTIONS_MAX &&
+    (int32_t)BoxControllerActionCount <= BOX_CONTROLLER_ACTIONS_MAX ? 1 : -1];
 
 void box_controller_actions_create(
     ecs_world_t *world,
@@ -79,9 +90,10 @@ void box_controller_actions_create(
     ecs_entity_t scope = ecs_entity(world, { .name = name });
     int32_t i;
     map->scope = scope;
+    map->table = kind == BoxControllerVessel ? box_vessel_actions : box_controller_actions;
     map->count = count;
     for (i = 0; i < count; i ++) {
-        const box_controller_action_t *a = &box_controller_actions[i];
+        const box_controller_action_t *a = &map->table[i];
         ecs_entity_t action = ecs_entity(world, { .name = a->name, .parent = scope });
         ecs_entity_t alt = 0;
         ecs_set(world, action, Action, {
@@ -144,7 +156,7 @@ static const ActionState* box_controller_action_state(
 {
     ecs_entity_t action = scope == map->scope
         ? map->actions[id]
-        : (scope ? ecs_lookup_child(world, scope, box_controller_actions[id].name) : 0);
+        : (scope ? ecs_lookup_child(world, scope, map->table[id].name) : 0);
 
     return action && ecs_is_alive(world, action) ? ecs_get(world, action, ActionState) : NULL;
 }
@@ -204,10 +216,10 @@ static void BoxControllerActionsActivate(
         for (i = 0; i < it->count; i ++) {
             const void *value = ECS_ELEM(values, c->size, i);
             const ecs_entity_t *scope = ECS_OFFSET(value, c->actions);
-            const ControllerTurn *turn = ECS_OFFSET(value, c->turn);
+            const ControllerTurn *turn = c->turn >= 0 ? ECS_OFFSET(value, c->turn) : NULL;
             const ActionState *state;
             used = used || *scope == map->scope;
-            if (!turn->capture) {
+            if (!turn || !turn->capture) {
                 continue;
             }
 
@@ -373,6 +385,12 @@ void BoxControllersImport(
     ECS_IMPORT(world, BoxTypes);
     ECS_IMPORT(world, BoxTransform);
     ECS_IMPORT(world, BoxInput);
+    ECS_IMPORT(world, BoxGeometry);
+
+    ECS_TAG_DEFINE(world, Climbable);
+    ecs_add_pair(world, Climbable, EcsOnInstantiate, EcsInherit);
+    ECS_TAG_DEFINE(world, TriangleCollider);
+    ecs_add_pair(world, TriangleCollider, EcsOnInstantiate, EcsInherit);
 
     ECS_COMPONENT_DEFINE(world, ControllerRest);
     ecs_set_hooks(world, ControllerRest, { .ctor = flecs_default_ctor });
@@ -444,6 +462,77 @@ void BoxControllersImport(
             { .id = ecs_id(Rotation), .inout = EcsInOut }
         },
         .callback = BoxCameraControllerUpdate
+    });
+
+    ECS_META_COMPONENT(world, VesselMode);
+    ECS_META_COMPONENT(world, VesselStatus);
+    ecs_add_id(world, ecs_id(VesselStatus), RuntimeState);
+    ecs_add_id(world, ecs_id(VesselStatus), GameState);
+    ECS_META_COMPONENT(world, VesselControls);
+    ecs_add_id(world, ecs_id(VesselControls), RuntimeState);
+    ecs_add_id(world, ecs_id(VesselControls), GameState);
+    ECS_META_COMPONENT(world, VesselDrive);
+    ecs_set_hooks(world, VesselDrive, { .ctor = box_vessel_drive_ctor });
+    ECS_META_COMPONENT(world, VesselRoute);
+    ecs_set_hooks(world, VesselRoute, { .ctor = box_vessel_route_ctor });
+    ECS_TAG_DEFINE(world, VesselRouteBound);
+    ECS_META_COMPONENT(world, VesselSway);
+    ECS_META_COMPONENT(world, VesselHull);
+    ECS_META_COMPONENT(world, VesselSeat);
+    ECS_META_COMPONENT(world, VesselAxis);
+    ECS_META_COMPONENT(world, VesselLinkage);
+    ecs_add_pair(world, ecs_id(VesselLinkage), EcsWith, ecs_id(Rotation));
+    ecs_add_pair(world, ecs_id(VesselLinkage), EcsWith, DynamicTransform);
+    ECS_TAG_DEFINE(world, Vessel);
+    ecs_add_pair(world, Vessel, EcsWith, ecs_id(VesselDrive));
+    ecs_add_pair(world, Vessel, EcsWith, ecs_id(VesselControls));
+    ecs_add_pair(world, Vessel, EcsWith, ecs_id(VesselStatus));
+    ecs_add_pair(world, Vessel, EcsWith, ecs_id(Position));
+    ecs_add_pair(world, Vessel, EcsWith, ecs_id(Rotation));
+    ecs_add_pair(world, Vessel, EcsWith, DynamicTransform);
+
+    box_controller_map_t *vessel = &maps->maps[BoxControllerVessel];
+    box_controller_actions_create(world, "vessel", BoxControllerVessel, BoxVesselActionCount,
+        vessel);
+    box_controllers_ctor(world, ecs_id(VesselSeat), box_vessel_seat_ctor, vessel->scope);
+
+    ecs_system(world, {
+        .entity = ecs_entity(world, { .name = "VesselActionsActivate" }),
+        .phase = EcsPreFrame,
+        .query.terms = {{ .id = ecs_id(VesselSeat), .inout = EcsIn }},
+        .run = BoxControllerActionsActivate,
+        .ctx = ECS_CONST_CAST(box_controller_component_t*,
+            &box_controller_components[BoxControllerVessel]),
+        .immediate = true
+    });
+
+    ecs_system(world, {
+        .entity = ecs_entity(world, { .name = "VesselUpdate" }),
+        .phase = EcsOnUpdate,
+        .query.terms = {
+            { .id = ecs_id(VesselDrive), .inout = EcsIn },
+            { .id = ecs_id(VesselControls), .inout = EcsInOut },
+            { .id = ecs_id(VesselStatus), .inout = EcsInOut },
+            { .id = ecs_id(Position), .inout = EcsInOut },
+            { .id = ecs_id(Rotation), .inout = EcsInOut },
+            { .id = ecs_id(VesselRoute), .oper = EcsOptional, .inout = EcsIn },
+            { .id = ecs_id(VesselSway), .oper = EcsOptional, .inout = EcsIn },
+            { .id = ecs_id(VesselHull), .oper = EcsOptional, .inout = EcsIn },
+            { .id = ecs_id(VesselSeat), .oper = EcsOptional, .inout = EcsIn },
+            { .id = VesselRouteBound, .oper = EcsOptional, .inout = EcsInOutNone },
+            { .id = Vessel }
+        },
+        .callback = BoxVesselUpdate
+    });
+
+    ecs_system(world, {
+        .entity = ecs_entity(world, { .name = "VesselLinkages" }),
+        .phase = EcsOnUpdate,
+        .query.terms = {
+            { .id = ecs_id(VesselLinkage), .inout = EcsIn },
+            { .id = ecs_id(Rotation), .inout = EcsInOut }
+        },
+        .callback = BoxVesselLinkages
     });
 
     ecs_system(world, {

@@ -12,6 +12,7 @@
 
 #include "render.h"
 #include "captures.h"
+#include "portals.h"
 #include "stats.h"
 #include <math.h>
 
@@ -97,6 +98,7 @@ static const box_render_view_t* box_render_capture_view_of(
  * shadows, effects, levels of detail, culling and debug drawing, so that a WireframeOnly capture
  * also skips occlusion.
  *
+ * It also takes the portal blocks and stencil marks the portal extract built for that view.
  * A camera without a view, or the camera of a description, draws no debug pass and has the
  * features of its scene.
  *
@@ -142,6 +144,25 @@ static int box_render_capture_camera(
         v->debug_box_count = source->debug_box_count;
         v->debug_pose_first = source->debug_pose_first;
         v->debug_pose_count = source->debug_pose_count;
+        v->features = source->features;
+        v->light_settings = source->light_settings;
+        v->place = source->place;
+        v->scene_features = source->scene_features;
+        v->portal_first = source->portal_first;
+        v->portal_count = source->portal_count;
+        v->portal_debug_first = source->portal_debug_first;
+        v->portal_debug_count = source->portal_debug_count;
+        v->portal_pose_first = source->portal_pose_first;
+        v->portal_pose_count = source->portal_pose_count;
+        v->mark_first = source->mark_first;
+        v->mark_count = source->mark_count;
+        v->region_first = source->region_first;
+        v->region_count = source->region_count;
+        v->outdoor_regions = source->outdoor_regions;
+        v->window_depth = source->window_depth;
+        glm_vec4_copy(ECS_CONST_CAST(float*, source->water_clip), v->water_clip);
+        v->sealed = source->sealed;
+        v->stencil_clear = source->stencil_clear;
     }
 
     transform = box_transform_world(world, d->camera, &buf);
@@ -159,6 +180,8 @@ done:
 }
 
 /** Add a capture to the packet: its target, the view that renders into it and the PNG path.
+ *
+ * It sees through the portals as a view of its camera would (box_render_portals_capture).
  *
  * @param world The world
  * @param q The capture queue
@@ -192,6 +215,10 @@ static void box_render_capture_send(
     box_render_view_t *v = box_render_packet_append_t(p, views, box_render_view_t);
     *v = view;
     box_render_packet_view_use(p, v);
+    if (d->camera) {
+        box_render_portals_capture(world, p, ecs_vec_count(&p->views) - 1,
+            d->height ? (float)d->width / (float)d->height : 0.0f);
+    }
 
     box_render_target_t *target = box_render_packet_target(p, handle, d->path);
     target->exclusive = true;

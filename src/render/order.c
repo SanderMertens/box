@@ -13,6 +13,7 @@
 
 #include "draw.h"
 #include "draw_batch.h"
+#include "draw_clip.h"
 #include "draw_order.h"
 #include "packet_material.h"
 #include <stdlib.h>
@@ -179,17 +180,41 @@ done:
     return result;
 }
 
+/** Check whether the Position z of an entity places it in the world rather than among its
+ * siblings: true for a mover outside every layer group, such as a ship or a camera that carries
+ * screens, whose z changes as it moves and would make the order again every frame.
+ *
+ * @param world The world
+ * @param d The state
+ * @param e The entity
+ * @return Whether it owns DynamicTransform, or has it other than through
+ * DynamicTransformSpread, and neither it nor an ancestor draws a 2D shape
+ */
+static bool box_draws_z_placed(
+    const ecs_world_t *world,
+    box_render_draws_t *d,
+    ecs_entity_t e)
+{
+    bool mover = ecs_owns_id(world, e, DynamicTransform) ||
+        (ecs_has_id(world, e, DynamicTransform) &&
+            !ecs_has_pair(world, e, EcsIsA, DynamicTransformSpread));
+
+    return mover && !box_draws_plane_anchor(world, d, e);
+}
+
 /** Get the z key of an entity: its Position z as bits that sort like the float.
  *
  * @param world The world
+ * @param d The state
  * @param e The entity
- * @return The key, that of 0 without a Position
+ * @return The key, that of 0 without a Position or when its z places it (box_draws_z_placed)
  */
 static uint32_t box_draws_z(
     const ecs_world_t *world,
+    box_render_draws_t *d,
     ecs_entity_t e)
 {
-    const Position *p = ecs_get(world, e, Position);
+    const Position *p = box_draws_z_placed(world, d, e) ? NULL : ecs_get(world, e, Position);
     float z = p ? p->z : 0.0f;
     uint32_t bits;
     ecs_os_memcpy(&bits, &z, ECS_SIZEOF(uint32_t));
@@ -236,7 +261,7 @@ static int32_t box_draws_node(
         rank |= BOX_DRAWS_RANK_OVERLAY;
     }
 
-    node.z = box_draws_z(world, e);
+    node.z = box_draws_z(world, d, e);
     node.depth = up.depth + 1;
     node.first = (uint32_t)ecs_vec_count(&d->order_keys);
     node.floating = up.floating || (fl && !fl->clip);
@@ -262,7 +287,7 @@ void box_draws_order_position(
 {
     const ecs_map_val_t *node = d->order_dirty ? NULL : ecs_map_get(&d->paths, e);
     if (node && ecs_vec_get_t(&d->order_nodes, box_draw_order_node_t, (int32_t)*node)->z !=
-        box_draws_z(world, e))
+        box_draws_z(world, d, e))
     {
         d->order_dirty = true;
     }
@@ -428,30 +453,86 @@ static uint32_t box_draws_rank_next(
     return result;
 }
 
-/** Write the rank of a 2D slot into its shading when it changed.
+/** Write the rank and the plane record index of a 2D slot into its shading when they changed.
  *
  * @param b The batch
  * @param slot The slot
  * @param rank The rank
+ * @param plane The plane record index, 0 for none
  */
 static void box_draws_rank_write(
     box_draw_batch_t *b,
     int32_t slot,
-    uint32_t rank)
+    uint32_t rank,
+    int32_t plane)
 {
     box_render_shading_t *shading = box_draws_slot_shading(b, slot);
-    if (shading->ids[1] != rank) {
+    if (shading->ids[1] != rank || shading->plane[0] != (uint32_t)plane) {
         shading->ids[1] = rank;
+        shading->plane[0] = (uint32_t)plane;
         box_draws_slot_changed(b, slot, BOX_DRAW_SHADING);
     }
+}
+
+/** Find the anchors of the layer groups of the order: the anchors (box_draws_plane_anchor) of
+ * the entities that are not their own anchor.
+ *
+ * @param world The world
+ * @param d The state
+ * @param anchors Receives the anchors as keys
+ */
+static void box_draws_order_anchors(
+    ecs_world_t *world,
+    box_render_draws_t *d,
+    ecs_map_t *anchors)
+{
+    int32_t i, count = ecs_vec_count(&d->order);
+    const box_draw_order_t *order = ecs_vec_first_t(&d->order, box_draw_order_t);
+    for (i = 0; i < count; i ++) {
+        ecs_entity_t e = order[i].entity;
+        if (!ecs_is_alive(world, e)) {
+            continue;
+        }
+
+        ecs_entity_t anchor = box_draws_plane_anchor(world, d, e);
+        if (anchor && anchor != e) {
+            ecs_map_ensure(anchors, anchor);
+        }
+    }
+}
+
+/** Get the plane record index of an entity: that of the layer group of its anchor, 0 when its
+ * anchor anchors no group.
+ *
+ * @param world The world
+ * @param d The state
+ * @param anchors The anchors of the groups
+ * @param e The entity
+ * @return The plane record index, 0 for none
+ */
+static int32_t box_draws_order_plane(
+    ecs_world_t *world,
+    box_render_draws_t *d,
+    const ecs_map_t *anchors,
+    ecs_entity_t e)
+{
+    ecs_entity_t anchor = box_draws_plane_anchor(world, d, e);
+    int32_t result = 0;
+    if (anchor && ecs_map_get(anchors, anchor)) {
+        result = box_draws_plane_of(d, anchor);
+    }
+
+    return result;
 }
 
 /** Make the runs: the shadow slot, the shape slot and then the glyph slots of every entity in
  * order.
  *
  * Rank the shadow, the shape and the glyphs of every entity in the order of its tree
- * (box_draws_rank_next), the floating elements of a tree after the rest of it, and write the
- * ranks that changed, those of floating elements with BOX_DRAWS_RANK_FLOATING.
+ * (box_draws_rank_next), the floating elements of a tree after the rest of it with
+ * BOX_DRAWS_RANK_FLOATING, and give them the plane record of their layer group.
+ *
+ * Write the ranks and planes that changed.
  *
  * @param world The world
  * @param d The state
@@ -462,6 +543,9 @@ static void box_draws_order_runs(
 {
     int32_t i, g, count = ecs_vec_count(&d->order);
     const box_draw_order_t *order = ecs_vec_first_t(&d->order, box_draw_order_t);
+    ecs_map_t anchors;
+    ecs_map_init(&anchors, NULL);
+    box_draws_order_anchors(world, d, &anchors);
     ecs_vec_clear(&d->runs);
     ecs_map_clear(&d->tree_ranks);
     for (i = 0; i < count; i ++) {
@@ -470,13 +554,15 @@ static void box_draws_order_runs(
             continue;
         }
 
+        int32_t plane = box_draws_order_plane(world, d, &anchors, e);
         ecs_map_val_t *tree = ecs_map_ensure(&d->tree_ranks, order[i].tree);
         uint32_t top = order[i].floating ? BOX_DRAWS_RANK_FLOATING : 0;
         BoxShadowSlot *bs = d->box_shadows ? ecs_get_mut(world, e, BoxShadowSlot) : NULL;
         if (bs && bs->batch >= 0) {
             bs->rank = box_draws_rank_next(tree, bs->rank & ~BOX_DRAWS_RANK_FLOATING) | top;
+            bs->plane = plane;
             box_draws_run_add(d, bs->batch, bs->slot);
-            box_draws_rank_write(box_draws_batch(d, bs->batch), bs->slot, bs->rank);
+            box_draws_rank_write(box_draws_batch(d, bs->batch), bs->slot, bs->rank, plane);
         }
 
         DrawSlot *s = ecs_get_mut(world, e, DrawSlot);
@@ -484,24 +570,28 @@ static void box_draws_order_runs(
             box_draws_batch(d, s->batch)->key.pipeline == BOX_RENDER_SHADER_SHAPE2D)
         {
             s->rank = box_draws_rank_next(tree, s->rank & ~BOX_DRAWS_RANK_FLOATING) | top;
+            s->plane = plane;
             box_draws_run_add(d, s->batch, s->slot);
-            box_draws_rank_write(box_draws_batch(d, s->batch), s->slot, s->rank);
+            box_draws_rank_write(box_draws_batch(d, s->batch), s->slot, s->rank, plane);
         }
 
         TextSlots *ts = ecs_get_mut(world, e, TextSlots);
         int32_t glyphs = ts ? ecs_vec_count(&ts->slots) : 0;
         if (glyphs) {
             ts->rank = box_draws_rank_next(tree, ts->rank & ~BOX_DRAWS_RANK_FLOATING) | top;
+            ts->plane = plane;
         }
 
         for (g = 0; g < glyphs; g ++) {
             const box_draw_glyph_slot_t *at = ecs_vec_get_t(
                 &ts->slots, box_draw_glyph_slot_t, g);
             box_draws_run_add(d, at->batch, at->slot);
-            box_draws_rank_write(box_draws_batch(d, at->batch), at->slot, ts->rank);
+            box_draws_rank_write(box_draws_batch(d, at->batch), at->slot, ts->rank, plane);
         }
     }
 
+    box_draws_planes_keep(d, &anchors);
+    ecs_map_fini(&anchors);
     box_draws_runs_group(d);
     d->stats.runs = ecs_vec_count(&d->runs);
 }

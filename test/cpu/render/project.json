@@ -102,6 +102,7 @@
                     "texture_mapping_world_pack",
                     "texture_mapping_world_ids",
                     "texture_mapping_frame_pack",
+                    "texture_mapping_screen_pack",
                     "texture_mapping_frame_of",
                     "texture_mapping_frame_transform",
                     "texture_mapping_frame_scaled",
@@ -219,6 +220,7 @@
                     "unrelated_changes_queue_nothing",
                     "scene_without_bake_records_nothing",
                     "quit_records_nothing",
+                    "mover_probe_sailing_queues_nothing",
                     "idle_frames_resolve_no_changes",
                     "repeated_change_records_once",
                     "origin_move_queues_nothing",
@@ -497,6 +499,7 @@
                     "mover_children_upload_mover",
                     "mover_child_local_change",
                     "mover_child_same_local_writes_nothing",
+                    "mover_animated_child_follows",
                     "no_surface_outside_surface_store"
                 ]
             },
@@ -555,6 +558,22 @@
                 ]
             },
             {
+                "id": "SectorIsolation",
+                "testcases": [
+                    "ambient_of_sector",
+                    "pick_own_sector",
+                    "pick_through_portal",
+                    "walk_own_sector",
+                    "lights_owned",
+                    "shadow_casters_own_sector",
+                    "camera_sees_own_sector",
+                    "sector_light_settings",
+                    "apart_own_sun",
+                    "apart_own_sky",
+                    "apart_own_shadows"
+                ]
+            },
+            {
                 "id": "BatchBounds",
                 "testcases": [
                     "none_without_view_bounds",
@@ -582,6 +601,7 @@
                 "testcases": [
                     "reflection_probe_keeps_lights",
                     "child_of_moving_parent_culled",
+                    "unrendered_surface_view_culled",
                     "lights_outside_views_culled"
                 ]
             },
@@ -617,7 +637,9 @@
                     "spot_tile_bounds",
                     "point_tile_bounds",
                     "touched_by_scene",
-                    "extract_renders_changed_tiles"
+                    "extract_renders_changed_tiles",
+                    "warped_take_two",
+                    "opening_sides"
                 ]
             },
             {
@@ -949,6 +971,7 @@
                     "select_limit_nearest_first",
                     "select_ortho_none",
                     "extract_record",
+                    "extract_double_sided",
                     "extract_rotated_wall",
                     "extract_limit",
                     "extract_views_without"
@@ -1026,7 +1049,8 @@
                     "flows_collected",
                     "flows_limit",
                     "flows_with_frame",
-                    "source_relative_to_local_flow"
+                    "source_relative_to_local_flow",
+                    "only_own_place"
                 ]
             },
             {
@@ -1126,6 +1150,15 @@
                     "follows_revision",
                     "remove_frees",
                     "script_sample"
+                ]
+            },
+            {
+                "id": "SectorGrid",
+                "testcases": [
+                    "grid_from_sector",
+                    "mover_moves_grid_kept",
+                    "sector_edit_regrids",
+                    "cost_per_child"
                 ]
             },
             {

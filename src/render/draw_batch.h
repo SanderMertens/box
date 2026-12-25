@@ -359,6 +359,24 @@ bool box_draws_screen_bounds(
     int32_t slot,
     float *out);
 
+/** Get the view depth of the farthest point of the world box of an instance.
+ *
+ * shortcut: a blended shape below a Water sorts after it and draws over it, sort such pairs by the
+ * side of the water plane when a scene looks down at glass under water.
+ *
+ * @param d The state, during a send
+ * @param b The batch of the instance, with local bounds
+ * @param v The view
+ * @param t The world transform of the instance
+ * @return The view space z, smaller is farther. For a Water the eye is lower than, which draws
+ * after all it is in front of, box_render_view_t.window_depth outdoors and 0 in a sector
+ */
+float box_draws_far_depth(
+    const box_render_draws_t *d,
+    const box_draw_batch_t *b,
+    const box_render_view_t *v,
+    const box_render_transform_t *t);
+
 /** A planet whose blended instances may be layers around its ground, and the local bounds of
  * the instances of a batch (box_draws_layer_of) */
 typedef struct box_draw_layer_t {

@@ -16,6 +16,7 @@
 #include "gpu_draw.h"
 #include "packet_probe.h"
 #include "gpu_texture.h"
+#include "gpu_portal_stencil.h"
 #include <math.h>
 
 #ifdef BOX_RENDER_WGPU
@@ -514,7 +515,8 @@ done:
 }
 
 /** Get the background pipeline of a color format, created on first use and again after the
- * environment shader recompiled.
+ * environment shader recompiled. It draws where the depth is that of a clear: after a depth prepass
+ * an opened warp, already drawn, keeps its picture.
  *
  * @param gpu The backend
  * @param s The background state
@@ -528,11 +530,12 @@ static WGPURenderPipeline box_gpu_env_background_pipeline(
 {
     return box_gpu_pipeline_set_get(gpu, &s->pipelines, 0, &(box_gpu_pass_desc_t){
         .shader = BOX_RENDER_SHADER_ENVIRONMENT,
+        .portal = true,
         .layout = s->pipeline_layout,
         .vertex = "background_vs",
         .fragment = "background_fs",
         .format = format,
-        .depth = WGPUCompareFunction_Always
+        .depth = WGPUCompareFunction_GreaterEqual
     });
 }
 
@@ -562,7 +565,9 @@ bool box_gpu_environment_draw_background(
     box_gpu_pass_bind_pipeline(pass, pipeline);
     box_gpu_pass_bind_group(pass, 0, group, 1, &offset);
     box_gpu_pass_draw(pass, 3, 1, 0, 0);
+    gpu->pending.backgrounds ++;
 done:
+
     return result;
 }
 

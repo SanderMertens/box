@@ -56,7 +56,7 @@ void box_gpu_mesh_vertex_layout(
 
 /** Vertex buffer layout of a pooled draw (pool_vertex.wgsl): the visible entries of the pool
  * (box_gpu_visible_t), the slot of the instance at location 3, the header of its mesh at
- * location 9 and the surface asset base of the mesh at location 10.
+ * location 9, the surface asset base of the mesh at location 10 and the owner code at 11.
  *
  * @param out Receives the layout, which points to static attributes
  */

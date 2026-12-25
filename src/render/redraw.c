@@ -429,9 +429,9 @@ static void box_render_redraw_views(
     for (i = 0; i < count; i ++) {
         const box_render_view_t *v = ecs_vec_get_t(&p->views, box_render_view_t, i);
         bool *changed = ecs_vec_get_t(&s->changed, bool, i);
-        box_render_redraw_view_t *r = v->view ? ecs_map_get_deref(
-            &s->views, box_render_redraw_view_t, v->view) : NULL;
-        if (!v->view) {
+        box_render_redraw_view_t *r = v->key ? ecs_map_get_deref(
+            &s->views, box_render_redraw_view_t, v->key) : NULL;
+        if (!v->key) {
             *changed = true;
             continue;
         }
@@ -439,7 +439,7 @@ static void box_render_redraw_views(
         uint64_t hash = box_render_redraw_view_hash(p, v);
         if (!r) {
             r = ecs_os_calloc_t(box_render_redraw_view_t);
-            ecs_map_insert_ptr(&s->views, v->view, r);
+            ecs_map_insert_ptr(&s->views, v->key, r);
             *changed = true;
         } else {
             *changed = r->frame != p->frame && r->hash != hash;
@@ -482,8 +482,10 @@ static bool box_render_redraw_target_changed(
         result = result || *ecs_vec_get_t(&s->changed, bool, i) ||
             box_render_redraw_has(&p->redraw_changed, v->scene) ||
             box_render_redraw_has(&p->redraw_changed, lit) ||
+            box_render_redraw_has(&p->redraw_changed, v->place) ||
             box_render_redraw_has(&p->redraw_live, v->scene) ||
-            box_render_redraw_has(&p->redraw_live, lit);
+            box_render_redraw_has(&p->redraw_live, lit) ||
+            box_render_redraw_has(&p->redraw_live, v->place);
         int32_t n = box_render_redraw_settle(p, v, seconds);
         *settle = n > *settle ? n : *settle;
     }

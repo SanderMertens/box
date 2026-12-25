@@ -306,10 +306,11 @@ static void box_gpu_device_init(
     WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
     WGPUFeatureName timestamps = WGPUFeatureName_TimestampQuery;
     WGPUFeatureName clip = WGPUFeatureName_ClipDistances;
+    WGPUFeatureName stencil = WGPUFeatureName_Depth32FloatStencil8;
     WGPUFeatureName first = WGPUFeatureName_IndirectFirstInstance;
     WGPUFeatureName bc = WGPUFeatureName_TextureCompressionBC;
     WGPUFeatureName astc = WGPUFeatureName_TextureCompressionASTC;
-    WGPUFeatureName features[5];
+    WGPUFeatureName features[6];
     WGPULimits adapter = WGPU_LIMITS_INIT, limits = WGPU_LIMITS_INIT;
     size_t feature_count = 0;
     if (wgpuAdapterHasFeature(gpu->adapter, timestamps)) {
@@ -318,6 +319,12 @@ static void box_gpu_device_init(
 
     if (wgpuAdapterHasFeature(gpu->adapter, clip)) {
         features[feature_count ++] = clip;
+    }
+
+    if (wgpuAdapterHasFeature(gpu->adapter, stencil)) {
+        features[feature_count ++] = stencil;
+    } else {
+        ecs_err("the webgpu adapter has no depth32float-stencil8, the depth format of the views");
     }
 
     if (wgpuAdapterHasFeature(gpu->adapter, first)) {
@@ -341,6 +348,20 @@ static void box_gpu_device_init(
             desc.requiredLimits = &limits;
         }
 
+        if (adapter.maxStorageBuffersPerShaderStage != WGPU_LIMIT_U32_UNDEFINED &&
+            adapter.maxStorageBuffersPerShaderStage > BOX_GPU_STORAGE_BUFFERS)
+        {
+            limits.maxStorageBuffersPerShaderStage = adapter.maxStorageBuffersPerShaderStage;
+            desc.requiredLimits = &limits;
+        }
+
+        if (adapter.maxStorageBuffersPerShaderStage != WGPU_LIMIT_U32_UNDEFINED &&
+            adapter.maxStorageBuffersPerShaderStage < BOX_GPU_FORWARD_STORAGE)
+        {
+            ecs_err("the webgpu adapter has %u storage buffers per shader stage, the forward "
+                "pass binds %u", adapter.maxStorageBuffersPerShaderStage,
+                BOX_GPU_FORWARD_STORAGE);
+        }
     }
 
     desc.uncapturedErrorCallbackInfo.callback = box_gpu_on_error;
@@ -358,6 +379,7 @@ static void box_gpu_device_init(
         gpu->timestamps = wgpuDeviceHasFeature(gpu->device, timestamps);
         gpu->clip_distances = wgpuDeviceHasFeature(gpu->device, clip);
         gpu->first_instance = wgpuDeviceHasFeature(gpu->device, first) && !getenv("BOX_NO_FI");
+        box_gpu_exit_add(gpu);
         gpu->texture_bc = wgpuDeviceHasFeature(gpu->device, bc);
         gpu->texture_astc = wgpuDeviceHasFeature(gpu->device, astc);
     }
@@ -979,7 +1001,7 @@ box_gpu_view_state_t* box_gpu_view_state(
     int32_t i, count = ecs_vec_count(&t->views);
     for (i = 0; i < count; i ++) {
         box_gpu_view_state_t *s = ecs_vec_get_t(&t->views, box_gpu_view_state_t*, i)[0];
-        if (s->view == v->view) {
+        if (s->view == v->key) {
             result = s;
             break;
         }
@@ -987,7 +1009,7 @@ box_gpu_view_state_t* box_gpu_view_state(
 
     if (!result) {
         result = ecs_os_calloc_t(box_gpu_view_state_t);
-        result->view = v->view;
+        result->view = v->key;
         ecs_vec_init_t(NULL, &result->effects, box_gpu_fx_state_t*, 0);
         ecs_vec_append_t(NULL, &t->views, box_gpu_view_state_t*)[0] = result;
     }
@@ -1075,6 +1097,7 @@ static void box_gpu_fini(
     box_gpu_layout_fini(gpu);
     BOX_GPU_RELEASE(gpu->blit_pipeline_layout, wgpuPipelineLayoutRelease);
     BOX_GPU_RELEASE(gpu->blit_layout, wgpuBindGroupLayoutRelease);
+    box_gpu_exit_remove(gpu);
     BOX_GPU_RELEASE(gpu->mip_pipeline_layout, wgpuPipelineLayoutRelease);
     BOX_GPU_RELEASE(gpu->mip_layout, wgpuBindGroupLayoutRelease);
     BOX_GPU_RELEASE(gpu->queue, wgpuQueueRelease);

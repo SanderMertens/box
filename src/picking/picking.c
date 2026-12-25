@@ -801,6 +801,7 @@ void BoxPickingImport(
     ECS_META_COMPONENT(world, ActionTriggerMode);
     ECS_META_COMPONENT(world, ActionTrigger);
     ECS_META_COMPONENT(world, Cursor);
+    ECS_META_COMPONENT(world, PickRange);
     ECS_META_COMPONENT(world, PickStatus);
     ecs_add_id(world, ecs_id(PickStatus), RuntimeState);
     ECS_META_COMPONENT(world, PickHit);

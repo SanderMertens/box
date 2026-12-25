@@ -123,10 +123,6 @@
         }
     },
     "bundle": {
-        "flecs": {
-            "path": "../../flecs_box",
-            "build-system": "bake"
-        },
         "cglm": {
             "repository": "https://github.com/recp/cglm.git",
             "tag": "v0.9.2",

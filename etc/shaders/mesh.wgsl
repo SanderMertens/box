@@ -18,6 +18,7 @@
 #include "include/mesh_indirect.wgsl"
 #include "include/mesh_direct.wgsl"
 #include "include/mesh_surface.wgsl"
+#include "include/caustics.wgsl"
 #ifdef BOX_TEXTURE_LAYERS
 #include "include/mesh_layers.wgsl"
 #endif
@@ -30,6 +31,7 @@
 
 // F0 of a Water surface, of an index of refraction of 1.33.
 const WATER_F0: f32 = 0.02;
+const WATER_IOR: f32 = 1.33;
 
 #ifdef BOX_WATER
 // One travelling Gerstner wave of the wave table (box_render_water_wave_t): its normalized
@@ -501,7 +503,7 @@ struct PlanarLookup {
 fn planar_lookup(f: VertexOut) -> PlanarLookup {
     var slot = 0u;
 #ifdef BOX_PLANAR
-    let planar = f.planar & 0xFFu;
+    let planar = f.planar & 0x3u;
     if (planar > 0u && planar <= 2u && view.planar[planar - 1u].w > 0.0) {
         slot = planar;
     }
@@ -707,21 +709,6 @@ fn transmission_blur_lod(world: vec3f, screen_uv: vec2f, blur: f32, rough_lod: f
     return clamp(max(rough_lod, blur_lod), 0.0, max_mip);
 }
 
-// Hash of a lattice point of the distortion noise.
-fn distortion_hash(c: vec3i) -> u32 {
-    let h = bitcast<vec3u>(c) * vec3u(0x8da6b343u, 0xd8163841u, 0xcb1ab31fu);
-    return hash_lowbias32(h.x ^ h.y ^ h.z);
-}
-
-// Next hash of a chain of hashes of the same lattice point.
-fn distortion_rehash(h: u32) -> u32 {
-    var x = h * 0x9e3779b9u + 0x632be5abu;
-    x ^= x >> 15u;
-    x *= 0x2c1b3c6du;
-    x ^= x >> 12u;
-    return x;
-}
-
 #ifdef BOX_DISTORTION
 // Gradient of a lattice point at a phase: it turns once per phase in the plane of two hashed
 // vectors, from a hashed angle and in a hashed direction, so the noise evolves in place and
@@ -847,11 +834,7 @@ fn transmission(f: VertexOut, s: Surface, v: vec3f, reflected: Lit) -> vec4f {
 // Texture coordinates of the layers of a fragment without a triplanar blend, as hard_layers
 // takes them.
 fn water_uv(f: VertexOut) -> vec2f {
-    var uv = f.uv.xy;
-    if (vo_scalars(f).w != 0.0) {
-        uv = mapping_uv(f.object, f.object_normal.xyz, f.uv.xy);
-    }
-    return uv;
+    return vo_uv(f);
 }
 
 // World units of a cell of the noise that offsets the phase of the flow mapping per pixel.
@@ -1368,166 +1351,46 @@ fn water_in_front(screen_uv: vec2f, radius: vec2f, depth: f32) -> bool {
     return nearest > depth;
 }
 
-// Cells after which the first layer of the pattern of WaterCaustics repeats
-// (BOX_RENDER_CAUSTICS_PERIOD), and the second, CAUSTICS_RATIO as fine: the offset of the water
-// frame wraps at CAUSTICS_PERIOD, a whole number of periods of both.
-const CAUSTICS_PERIOD: i32 = 64;
-const CAUSTICS_PERIOD_FINE: i32 = 88;
-const CAUSTICS_RATIO: f32 = 1.375;
-
-// Width in cells of the bright lines of WaterCaustics just below the surface; they widen to
-// (1 + CAUSTICS_SPREAD) times it at their depth.
-const CAUSTICS_WIDTH: f32 = 0.08;
-const CAUSTICS_SPREAD: f32 = 3.0;
-
-// Cells the swirl of WaterCaustics moves a point by at most, which curves their lines.
-const CAUSTICS_WARP: f32 = 0.2;
-
-// Brightness of a line of WaterCaustics of CAUSTICS_WIDTH over the floor, per layer.
-const CAUSTICS_GAIN: f32 = 1.4;
-
-// Indices of refraction of water for red, green and blue: the colors of the caustics land
-// slightly apart.
-const CAUSTICS_IOR: vec3f = vec3f(1.329, 1.333, 1.338);
-
-// Feature point of a cell of a layer of WaterCaustics at a phase, in cell units from the corner
-// of the cell: hashed from the cell wrapped to the period of the layer, circling a hashed center
-// a whole number of times (2 to 5, either way) per phase, so the layer repeats when the phase
-// or the offset of its frame wraps.
-fn caustics_point(cell: vec2i, period: i32, phase: f32) -> vec2f {
-    let c = select(cell, cell + period, cell < vec2i(0));
-    let h = distortion_hash(vec3i(select(c, c - period, c >= vec2i(period)), period));
-    let r = distortion_rehash(h);
-    let a = unpack4x8unorm(h);
-    let turns = f32(2u + (r & 3u)) * select(1.0, -1.0, (r & 4u) != 0u);
-    let angle = 6.283185307 * (a.z + turns * phase);
-    return vec2f(0.2) + a.xy * 0.6 + 0.25 * vec2f(cos(angle), sin(angle));
+// The WaterCaustics of the material of a fragment of a Water pipeline.
+fn vo_water_caustics(f: VertexOut) -> WaterCausticsOut {
+    let sd = unpack2x16float(f.fresnel_color.y);
+    return WaterCausticsOut(f.fresnel.xy, f.fresnel.z, f.fresnel.w, sd.x, sd.y);
 }
 
-// Point in cells of a layer of WaterCaustics moved by a small swirl, so its lines curve: two
-// waves of about 2.5 cells across the axes, a whole number of them per period of the layer and
-// turning a whole number of times per phase, so the layer still repeats.
-fn caustics_warp(p: vec2f, period: i32, phase: f32) -> vec2f {
-    let k = 6.283185307 / f32(period);
-    let waves = round(f32(period) * 0.4);
-    let a = 6.283185307 * phase;
-    return p + CAUSTICS_WARP * vec2f(sin(k * waves * p.y + 3.0 * a),
-        sin(k * (waves - 3.0) * p.x - 2.0 * a));
+// Screen point the scene behind a Water fragment shows at: its own moved by refraction times the
+// view space tilt of the normal map, a fraction of the image height on both axes.
+fn water_refracted_uv(f: VertexOut, s: Surface, refraction: f32) -> vec2f {
+    let tilt = (view.view * vec4f(s.normal - s.geometric, 0.0)).xy;
+    let aspect = view.viewport.y * view.viewport.z;
+    return clamp(f.pos.xy * view.viewport.zw + refraction * vec2f(tilt.x * aspect, -tilt.y),
+        vec2f(0.0), vec2f(1.0));
 }
 
-// Bright lines of a layer of WaterCaustics at a point in cells: the edges between the cells of
-// its moving feature points (the distance to the second nearest minus that to the nearest), 1 on
-// an edge falling to 0 at width, squared.
-fn caustics_layer(r: vec2f, g: vec2f, b: vec2f, period: i32, phase: f32, width: f32)
-    -> vec3f
-{
-    let wr = caustics_warp(r, period, phase);
-    let wg = caustics_warp(g, period, phase);
-    let wb = caustics_warp(b, period, phase);
-    let red = vec2i(floor(wr)) % vec2i(period);
-    let green = vec2i(floor(wg)) % vec2i(period);
-    let blue = vec2i(floor(wb)) % vec2i(period);
-    let p = transpose(mat3x2f(fract(wr), fract(wg), fract(wb)));
-    var f1 = vec3f(64.0);
-    var f2 = vec3f(64.0);
-    for (var k = 0; k < 9; k++) {
-        let o = vec2i(k % 3 - 1, k / 3 - 1);
-        let yg = caustics_point(green + o, period, phase);
-        var yr = yg;
-        var yb = yg;
-        if (any(red != green)) {
-            yr = caustics_point(red + o, period, phase);
-        }
-        if (any(blue != green)) {
-            yb = caustics_point(blue + o, period, phase);
-        }
-        let point = transpose(mat3x2f(yr, yg, yb));
-        let dx = f32(o.x) + point[0] - p[0];
-        let dy = f32(o.y) + point[1] - p[1];
-        let dd = dx * dx + dy * dy;
-        f2 = min(f2, max(f1, dd));
-        f1 = min(f1, dd);
-    }
-    let line = saturate(1.0 - (sqrt(f2) - sqrt(f1)) / width);
-    return line * line;
-}
-
-// Pattern of WaterCaustics at a point in cells, a mean of about 1: the lines of two layers of
-// different scales over a floor darkened by their mean (about 0.65 width each). Wider lines dim
-// by CAUSTICS_WIDTH / width, so the light they gather stays the same as they blur.
-fn caustics_pattern(r: vec2f, g: vec2f, b: vec2f, phase: f32, width: f32) -> vec3f {
-    let offset = vec2f(17.3, 41.7);
-    let coarse = caustics_layer(r, g, b, CAUSTICS_PERIOD, phase, width);
-    let fine = caustics_layer(r * CAUSTICS_RATIO + offset, g * CAUSTICS_RATIO + offset,
-        b * CAUSTICS_RATIO + offset, CAUSTICS_PERIOD_FINE, phase, width);
-    let lines = coarse + fine - 1.3 * width;
-    return max(1.0 + CAUSTICS_GAIN * CAUSTICS_WIDTH / width * lines, vec3f(0.0));
-}
-
-// Point in the cells of the frame of WaterCaustics whose sunlight reaches a world position at a
-// water depth d below a surface of normal n: the position moved up along the direction toward
-// the light l refracted by an index of refraction, by the depth.
-fn caustics_entry(world: vec3f, d: f32, n: vec3f, l: vec3f, ior: f32, c: WaterCausticsOut)
-    -> vec2f
-{
-    let t = refract(-l, n, 1.0 / ior);
-    let entry = world - t * (d / max(-dot(t, n), 1e-3));
-    return entry.xz * c.frequency - c.offset;
-}
-
-// Factor per channel of the scene seen through a Water with WaterCaustics, at the world position
-// of what lies behind at a water depth d along the geometric normal n:
-// 1 + strength * (c - 1) * k, with c the pattern sampled where the sunlight entered (red, green
-// and blue a little apart), its lines widened and dimmed and its contrast faded with d / depth,
-// and k the shadow (and cookie) of the first directional light there times how far it is above
-// the horizon. The lines also widen to 1.5 pixels and fade where a cell is smaller than about a
-// pixel. 1 without caustics, a directional light, at the depth or deeper.
-fn water_caustics(f: VertexOut, world: vec3f, d: f32, n: vec3f, transmitted: vec3f) -> vec3f {
-    let c = vo_water_caustics(f);
-    if (c.strength <= 0.0 || view.lights.x == 0u || d >= c.depth) {
-        return vec3f(1.0);
+// Color of a Water fragment seen from below, by an eye in its body, which is the fog of the view
+// (height_fog_water). The scene above, the opaque snapshot at the refracted screen point, shows
+// through the Fresnel of a ray that leaves the water; past the critical angle the surface mirrors
+// what is under it, the planar reflection of its entity or else the body. The snapshot already
+// holds the water between the eye and the surface.
+fn water_lit_below(f: VertexOut, s: Surface) -> vec4f {
+    range_fragment(f);
+    planet_fragment(f);
+    let m = vo_water(f);
+    sector_fragment(f.world, s.geometric, f.planar >> 19u);
+    let v = normalize(view.camera.xyz - f.world);
+    let ap = surface_medium(f.pos, f.world, false);
+    var screen_uv = water_refracted_uv(f, s, m.water_refraction);
+    let behind = water_behind(screen_uv);
+    if (behind.found && dot(behind.world - f.world, s.geometric) > 0.0) {
+        screen_uv = f.pos.xy * view.viewport.zw;
     }
 
-    let l = normalize(lights[0].position);
-    let above = smoothstep(0.0, 0.2, dot(l, n));
-    if (above <= 0.0) {
-        return vec3f(1.0);
-    }
-
-    let t = saturate(d / c.depth);
-    let toward = world - view.camera.xyz;
-    var eye = 1.0;
-    if (view.lights.w == 0u) {
-        eye = max(length(toward), 1e-4);
-    }
-    let grazing = max(abs(dot(normalize(toward), n)), 0.25);
-    let pixel = eye * view.cluster.y * 2.0 * view.viewport.w / grazing * c.frequency;
-    let width = CAUSTICS_WIDTH * (1.0 + CAUSTICS_SPREAD * t) + 1.5 * pixel;
-    let fade = (1.0 - smoothstep(0.0, 1.0, t)) * saturate(2.0 - 2.0 * pixel);
-    let contrast = CAUSTICS_GAIN * CAUSTICS_WIDTH * max(1.3, 2.0 / width - 1.3);
-    let brightest = max(transmitted.r, max(transmitted.g, transmitted.b));
-    let change = c.strength * fade * above * contrast * brightest;
-    let detail = smoothstep(1.0 / 2048.0, 1.0 / 512.0, change);
-    if (detail <= 0.0) {
-        return vec3f(1.0);
-    }
-
-    var k = above * shadow_factor(world, n);
-#ifdef BOX_COOKIES
-    k *= light_cookie(world, l);
-#endif
-    if (k <= 0.0) {
-        return vec3f(1.0);
-    }
-
-    let g = caustics_entry(world, d, n, l, CAUSTICS_IOR.y, c);
-    let r = caustics_entry(world, d, n, l, CAUSTICS_IOR.x, c);
-    let b = caustics_entry(world, d, n, l, CAUSTICS_IOR.z, c);
-    let split = length(r - b) > 0.02 * width;
-    let pattern = caustics_pattern(select(g, r, split), g, select(g, b, split), c.phase, width);
-
-    let gain = c.strength * (fade * k) * detail;
-    return max(vec3f(1.0) + gain * (pattern - vec3f(1.0)), vec3f(0.0));
+    let background = textureSampleLevel(opaque_snapshot, reflection_sampler, screen_uv, 0.0).rgb;
+    let ndv = saturate(dot(s.normal, v));
+    let leaving = 1.0 - WATER_IOR * WATER_IOR * (1.0 - ndv * ndv);
+    let mirrored = fresnel_schlick(sqrt(max(leaving, 0.0)), vec3f(WATER_F0)).x;
+    let body = planar_radiance(planar_lookup(f), s.normal, s.geometric, s.roughness,
+        height_fog_water());
+    return vec4f(seen_through(body * mirrored, vec3f(1.0 - mirrored), background, ap), 1.0);
 }
 
 // Color of a Water fragment seen from above. The scene behind, the opaque snapshot at the screen
@@ -1538,9 +1401,10 @@ fn water_caustics(f: VertexOut, world: vec3f, d: f32, n: vec3f, transmitted: vec
 // deep_color by the water depth along the geometric normal, covers the rest. The foam band
 // replaces both, and so does the foam of the field of WaterRipples and of the waves rolling in
 // at the shore, drawn the same way (the larger covers, see water_foam_mixed). The
-// WaterCaustics of the material light the scene behind before it is tinted (water_caustics). Body and foam are lit diffusely with the
-// light of the surface; the specular of an F0 of 0.02, direct and indirect (indirect_lobes, or the planar reflection of its entity,
-// as every shape), adds on top. The scatter of the material, the sunlight scattered inside the
+// WaterCaustics of the material light the scene behind before it is tinted (water_caustics).
+// Body and foam are lit diffusely with the light of the surface; the specular of an F0 of 0.02,
+// direct and indirect (indirect_lobes, or the planar reflection of its entity, as every shape),
+// adds on top. The scatter of the material, the sunlight scattered inside the
 // body (water_scatter_light) at the height of its waves (water_waves_height, 0 without), adds to
 // the body and is covered like it. Nothing
 // behind (the sky) is infinitely deep. It writes no depth and takes no ambient occlusion.
@@ -1549,19 +1413,19 @@ fn water_lit(f: VertexOut, shaded: Surface, height: f32) -> vec4f {
     planet_fragment(f);
     let m = vo_water(f);
     var s = shaded;
+    sector_fragment(f.world, s.geometric, f.planar >> 19u);
     s.metallic = 0.0;
     s.albedo = vec3f(1.0);
     let v = normalize(view.camera.xyz - f.world);
     let reflected = shade_split(s, v, f.world, planar_lookup(f));
-    let ap = surface_medium(f.pos, f.world, false);
 
-    // The tilt of the normal map in view space moves the screen point, by a fraction of the
-    // image height on both axes.
+    // The scene behind already holds the fog of the sectors, so it is part of the medium
+    let air = surface_medium(f.pos, f.world, false);
+    let rooms = sector_fog(f.world);
+    let ap = vec4f(rooms.rgb * air.a + air.rgb, rooms.w * air.a);
+
     let pixel_uv = f.pos.xy * view.viewport.zw;
-    let tilt = (view.view * vec4f(s.normal - s.geometric, 0.0)).xy;
-    let aspect = view.viewport.y * view.viewport.z;
-    var screen_uv = clamp(pixel_uv + m.water_refraction * vec2f(tilt.x * aspect, -tilt.y),
-        vec2f(0.0), vec2f(1.0));
+    var screen_uv = water_refracted_uv(f, s, m.water_refraction);
     let max_mip = max(f32(textureNumLevels(opaque_snapshot)) - 1.0, 0.0);
     let lod = s.roughness * max_mip;
     var behind = water_behind(screen_uv);
@@ -1597,7 +1461,8 @@ fn water_lit(f: VertexOut, shaded: Surface, height: f32) -> vec4f {
     var passed = tint * (1.0 - fresnel) * through * (1.0 - foam);
     if (!deep) {
         let transmitted = passed * max(background - ap.rgb, vec3f(0.0));
-        passed *= water_caustics(f, behind.world, d, s.geometric, transmitted);
+        passed *= water_caustics(vo_water_caustics(f), behind.world, d, s.geometric,
+            transmitted);
     }
     var glow = body;
     let scatter = water_scatter(m);
@@ -1673,6 +1538,7 @@ fn lit(f: VertexOut, shaded: Surface) -> vec4f {
     range_fragment(f);
     planet_fragment(f);
     var s = shaded;
+    sector_fragment(f.world, s.geometric, f.planar >> 19u);
     s.occlusion *= vo_occlusion(f);
 #ifndef BOX_BLENDED
     s.occlusion = min(s.occlusion, view_occlusion(f.pos, f.world));
@@ -1687,7 +1553,10 @@ fn lit(f: VertexOut, shaded: Surface) -> vec4f {
     return transmission(f, s, v, reflected);
 #else
 
-    let color = fogged(reflected.diffuse + reflected.specular, s.alpha, f.pos, f.world);
+    let seen = reflected.diffuse + reflected.specular;
+    let under = seen * caustics_below(f.pos, f.world, seen);
+    let own = sector_fogged(under, s.alpha, f.world);
+    let color = fogged(own, s.alpha, f.pos, f.world);
     return output(color, s.alpha);
 #endif
 }
@@ -1725,10 +1594,36 @@ fn layered(f: VertexOut, front: bool, s: Surface, maps: texture_2d_array<f32>, f
 #endif
 
 #ifdef BOX_WATER
+// Whether a water fragment lies behind the clip plane of the view (water_clip), on the indoor
+// side of an opening the eye stands in, where the stencil cannot keep the water out
+fn water_clipped(f: VertexOut) -> bool {
+    let plane = view.water_clip;
+    let clipping = any(plane.xyz != vec3f(0.0));
+
+    return clipping && dot(plane.xyz, f.world) + plane.w < 0.0;
+}
+
 // The fragment of a Water. With TextureLayers the normals of the layers blend into the ripple
 // normal by their coverage before the waves bend it; the other channels of the layers do not
 // change Water. The coverage sees an unoccluded surface, so the cavity of a layer does nothing.
+// A back face draws only for an eye in the water, a front face not under the water line of a
+// camera half in it, or of the window a sector sees it through (height_fog_water_line).
 fn water_fragment(f: VertexOut, front: bool) -> vec4f {
+    if (water_clipped(f) || (!front && view.height_fog.mode.y == 0u)) {
+        discard;
+    }
+
+    if (view.height_fog.mode.y != 0u && abs(f.world.y - view.height_fog.params.y) < 1.0) {
+        sector_outdoors();
+        let origin = height_fog_entry(view_world(f.pos.xy * view.viewport.zw, 1.0), f.world);
+        let under = height_fog_water_line(origin) <= 0.0;
+        // The plane of the water runs on through the sector of the eye, in front of the window
+        let inside = view.height_fog.mode.z != 0u && !sector_beyond(f.world);
+        if (front == under || inside) {
+            discard;
+        }
+    }
+
     let geometric = normalize(f.normal);
     let dx = dpdx(f.world.xz);
     let dy = dpdy(f.world.xz);
@@ -1763,6 +1658,11 @@ fn water_fragment(f: VertexOut, front: bool) -> vec4f {
     }
     layers.normal = water_ripples_normal(f.world, layers.normal);
     var s = surface_of(f, front, geometric, layers);
+    if (!front) {
+        s.normal = -layers.normal;
+        return water_lit_below(f, s);
+    }
+
     s.roughness = water_roughness(s.roughness, variance);
     return water_lit(f, s, wave.height);
 }
@@ -1809,6 +1709,11 @@ fn blend_surface(f: VertexOut, front: bool) -> Surface {
 // The fragment stage of the mesh shader: the module is compiled for one MeshShader, whose
 // features choose its code.
 @fragment fn fs(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+#ifdef BOX_BLENDED
+    if (view_cut(f.pos)) {
+        discard;
+    }
+#endif
 #ifdef BOX_COOKIES
     cookie_fragment(f.world);
 #endif

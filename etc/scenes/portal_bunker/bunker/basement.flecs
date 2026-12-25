@@ -1,0 +1,93 @@
+using box.transform
+using box.view
+using box.portal
+using box.geometry
+using box.material
+using box.light
+
+// The basement hall, below ground: the way to the generator room, the vault and the pool.
+// Positions are in the bunker's space, moved to the floor by the interior's Position; the interior's
+// contents are its children, which it owns.
+template BunkerBasementInterior : ConstructionPart {
+  Position: {0, -4, 0}
+
+  Sector
+  AreaVolume: {}
+  AmbientLight: {sky: {222, 233, 255}, ground: {147, 155, 170}, intensity: 0.011}
+  SectorFog: {color: {0.02, 0.025, 0.03}, density: 0.035}
+
+  // Walls, floor and ceiling, facing into the room
+  wall_1 : BunkerMat_concrete { Position: {-19, 2.95, -5.9}; Quad: {10, 1.1} }
+  wall_2 : BunkerMat_concrete { Position: {-22, 1.2, -5.9}; Quad: {4, 2.4} }
+  wall_3 : BunkerMat_concrete { Position: {-16, 1.2, -5.9}; Quad: {4, 2.4} }
+  wall_4 : BunkerMat_concrete { Position: {-14.1, 2.95, 3}; Rotation: {0, -1.5708, 0}; Quad: {18, 1.1} }
+  wall_5 : BunkerMat_concrete { Position: {-14.1, 1.2, -1.95}; Rotation: {0, -1.5708, 0}; Quad: {8.1, 2.4} }
+  wall_6 : BunkerMat_concrete { Position: {-14.1, 1.2, 5.95}; Rotation: {0, -1.5708, 0}; Quad: {4.1, 2.4} }
+  wall_7 : BunkerMat_concrete { Position: {-14.1, 1.2, 11}; Rotation: {0, -1.5708, 0}; Quad: {2, 2.4} }
+  wall_8 : BunkerMat_concrete { Position: {-19, 2.95, 11.9}; Rotation: {0, 3.1416, 0}; Quad: {10, 1.1} }
+  wall_9 : BunkerMat_concrete { Position: {-23.9, 1.75, 3}; Rotation: {0, 1.5708, 0}; Quad: {18, 3.5} }
+  wall_10 : BunkerMat_concrete { Position: {-22, 1.2, 11.9}; Rotation: {0, 3.1416, 0}; Quad: {4, 2.4} }
+  wall_11 : BunkerMat_concrete { Position: {-16, 1.2, 11.9}; Rotation: {0, 3.1416, 0}; Quad: {4, 2.4} }
+  floor_1 : BunkerMat_wetconcrete { Position: {-19, 0.05, 3}; Rotation: {-1.5708, 0, 0}; Quad: {10, 18} }
+  ceiling_1 : BunkerMat_concrete { Position: {-19, 3.45, 3}; Rotation: {1.5708, 0, 0}; Quad: {10, 18} }
+
+  // Props
+  prop_46 : BunkerModel_pipeRun { Position: {-23.4, 3.2, 3} }
+  prop_47 : BunkerModel_shelf { Position: {-23.5, 0, -2}; Rotation: {0, 1.5708, 0} }
+  prop_48 : BunkerModel_shelf { Position: {-23.5, 0, 0.5}; Rotation: {0, 1.5708, 0} }
+  prop_49 : BunkerModel_barrel { Position: {-15, 0, -5.2} }
+  prop_50 : BunkerModel_barrel { Position: {-15.8, 0, -5.4} }
+  prop_51 : BunkerModel_crate { Position: {-22.8, 0, 10.8}; Rotation: {0, 0.2094, 0} }
+  prop_52 : BunkerModel_crateSmall { Position: {-21.6, 0, 11.2}; Rotation: {0, 0.6981, 0} }
+
+  // Lights
+  BunkerLamp light_30(
+    sector: room,
+    model: BunkerModel_coldLamp,
+    color: {153, 204, 255},
+    intensity: 7.2,
+    range: 5
+  ) {
+    Position: {-19, 3.4, -3}
+  }
+
+  BunkerLamp light_31(
+    sector: room,
+    model: BunkerModel_coldLamp,
+    color: {153, 204, 255},
+    intensity: 7.2,
+    range: 5
+  ) {
+    Position: {-19, 3.4, 3}
+  }
+
+  // Signal: flicker
+  BunkerLamp light_32(
+    sector: room,
+    model: BunkerModel_coldLamp,
+    color: {153, 204, 255},
+    intensity: 7.2,
+    range: 5
+  ) {
+    Position: {-19, 3.4, 9}
+  }
+
+  // Signal: pulse
+  BunkerLamp light_33(
+    sector: room,
+    model: BunkerModel_redBeacon,
+    color: {255, 64, 26},
+    intensity: 6.4,
+    range: 4,
+    emergency: true
+  ) {
+    Position: {-23.6, 2, 6}
+  }
+}
+
+// The room the bunker holds (kit/construction): its interior and its breaker
+template BunkerBasement : Construction { // Basement Hall
+  prop inside: value(ConstructionPart) = BunkerBasementInterior
+  prop demand: f32 = 4.9
+  prop essential: bool = true
+}

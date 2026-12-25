@@ -140,13 +140,16 @@ void box_gpu_transmission_record(
  * @param s The snapshot of the view
  * @param encoder The encoder of the frame
  * @param depth Texture of the depth attachment of the view (CopySrc), the size of the snapshot
- * @return The view of the glass depth, which the transmissive draws then write
+ * @param attachment Receives the depth and stencil view of the glass depth, which the
+ * transmissive draws then write
+ * @return The depth aspect view of the glass depth, which the fog volumes sample
  */
 WGPUTextureView box_gpu_transmission_glass(
     box_gpu_t *gpu,
     box_gpu_snapshot_t *s,
     WGPUCommandEncoder encoder,
-    WGPUTexture depth);
+    WGPUTexture depth,
+    WGPUTextureView *attachment);
 
 /** Release the snapshot of a target.
  *

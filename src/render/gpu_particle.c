@@ -19,6 +19,8 @@
 #include "gpu_terrain.h"
 #include "gpu_texture.h"
 #include "particles.h"
+#include "../portal/portal.h"
+#include <float.h>
 
 #ifdef BOX_RENDER_WGPU
 
@@ -26,7 +28,7 @@
 #define BOX_GPU_PARTICLE_GROUP (256u)
 
 /** Bytes between the blocks of two pools */
-#define BOX_GPU_PARTICLE_STRIDE (544u)
+#define BOX_GPU_PARTICLE_STRIDE (608u)
 
 _Static_assert(sizeof(box_render_particle_block_t) <= BOX_GPU_PARTICLE_STRIDE,
     "a particle block must fit in its stride");
@@ -67,6 +69,7 @@ _Static_assert(sizeof(box_render_particle_block_t) <= BOX_GPU_PARTICLE_STRIDE,
 /** The draw of a pool in the views of its scene, valid for the packet that simulated it */
 typedef struct box_gpu_particle_draw_t {
     ecs_entity_t scene;             /**< Scene root of the pool */
+    uint32_t sector;                /**< Owner code of the pool's emitter */
     uint32_t block;                 /**< Index of its block */
     uint32_t used;                  /**< Slots that may hold a particle */
     uint32_t blend;                 /**< ParticleBlend of the pipeline */
@@ -144,7 +147,8 @@ struct box_gpu_particles_t {
     WGPUBindGroupLayout depth_layout; /**< Depth of the view a soft particle reads, lights and
                                      *   clusters of the view */
     const box_gpu_layout_t *draw_pipeline_layout; /**< View uniforms, the draw, the depth */
-    box_gpu_pipeline_set_t draws;   /**< Draw pipeline per ParticleBlend and color format */
+    box_gpu_pipeline_set_t draws;   /**< Draw pipeline per ParticleBlend, region test and
+                                    *   color format */
     WGPUBuffer blocks;              /**< box_render_particle_block_t per pool of the packet */
     uint64_t blocks_size;           /**< Bytes of the block buffer */
     WGPUBuffer slots;               /**< Spawn slots of every pool of the packet */
@@ -522,12 +526,14 @@ static bool box_gpu_particle_cull_pipelines(
  * @param gpu The backend
  * @param format The format of the color target
  * @param blend_mode The ParticleBlend
+ * @param portal Whether it draws only in the region of the stencil reference
  * @return The pipeline, NULL until the draw shader and the pipeline exist
  */
 static WGPURenderPipeline box_gpu_particle_draw_pipeline(
     box_gpu_t *gpu,
     WGPUTextureFormat format,
-    uint32_t blend_mode)
+    uint32_t blend_mode,
+    bool portal)
 {
     WGPUBlendState blend = {
         .color = {
@@ -549,7 +555,8 @@ static WGPURenderPipeline box_gpu_particle_draw_pipeline(
         .attributes = &item
     };
 
-    return box_gpu_pipeline_set_get(gpu, &gpu->particles->draws, blend_mode,
+    return box_gpu_pipeline_set_get(gpu, &gpu->particles->draws,
+        blend_mode << 1 | (portal ? 1u : 0u),
         &(box_gpu_pass_desc_t){
             .shader = BOX_RENDER_SHADER_PARTICLE_DRAW,
             .groups = gpu->particles->draw_pipeline_layout,
@@ -558,7 +565,8 @@ static WGPURenderPipeline box_gpu_particle_draw_pipeline(
             .depth = WGPUCompareFunction_Greater,
             .cull = WGPUCullMode_None,
             .buffers = &visible,
-            .buffer_count = 1
+            .buffer_count = 1,
+            .portal = portal
         });
 }
 
@@ -760,7 +768,9 @@ static void box_gpu_particle_upload(
             &s->block_data, uint8_t, i * (int32_t)BOX_GPU_PARTICLE_STRIDE);
         *b = pool->block;
         b->base = pool->offset / BOX_RENDER_PARTICLE_SIZE;
+        b->sector = pool->sector;
         box_gpu_origin_split(packet->origin, b->origin);
+
         b->slot_first = (uint32_t)ecs_vec_count(&s->slot_data);
         if (!pool->table || s->tables == s->no_table) {
             b->points = 0;
@@ -779,6 +789,7 @@ static void box_gpu_particle_upload(
         box_gpu_particle_draw_t *d = ecs_vec_append_t(
             NULL, &s->draws_of_packet, box_gpu_particle_draw_t);
         d->scene = pool->scene;
+        d->sector = pool->sector;
         d->block = (uint32_t)i;
         d->used = b->used;
         d->blend = b->blend;
@@ -966,23 +977,39 @@ static int box_gpu_particle_order_cmp(
     return result;
 }
 
-/** Collect the draws of the scene of a view in the order they are recorded.
+/** Collect the draws of the scene of a view in the order they are recorded: those of the sectors
+ * it sees, for a view that culls by portals, and of a reflection only those of its place.
  *
  * @param s The particle state
+ * @param packet The packet
  * @param v The view
+ * @param place The sectors the reflection shows, NULL for a view
  * @return Draws collected in s->order
  */
 static int32_t box_gpu_particle_order(
     box_gpu_particles_t *s,
-    const box_render_view_t *v)
+    const box_render_packet_t *packet,
+    const box_render_view_t *v,
+    const box_render_place_t *place)
 {
     const float *eye = v->camera_transform[3], *back = v->camera_transform[2];
+    const vec4 *block = v->portal_count > 0 &&
+        v->portal_first + v->portal_count <= ecs_vec_count(&packet->portals)
+        ? ecs_vec_get_t(&packet->portals, vec4, v->portal_first)
+        : NULL;
+    const bool *shown = place && place->count
+        ? ecs_vec_get_t(&packet->sunlit, bool, place->first)
+        : NULL;
+    const vec3 min = { -FLT_MAX, -FLT_MAX, -FLT_MAX }, max = { FLT_MAX, FLT_MAX, FLT_MAX };
     int32_t i;
     ecs_vec_clear(&s->order);
     for (i = 0; i < ecs_vec_count(&s->draws_of_packet); i ++) {
         const box_gpu_particle_draw_t *d = ecs_vec_get_t(
             &s->draws_of_packet, box_gpu_particle_draw_t, i);
-        if (d->scene != v->scene || !d->used) {
+        if (d->scene != v->scene || !d->used ||
+            (block && !box_portal_block_sees(block, d->sector, min, max)) ||
+            (shown && !box_portal_owner_seen(d->sector, shown, place->count)))
+        {
             continue;
         }
 
@@ -1101,13 +1128,15 @@ void box_gpu_particles_cull_begin(
 
 void box_gpu_particles_cull_add(
     box_gpu_t *gpu,
+    const box_render_packet_t *packet,
     const box_render_view_t *v,
+    const box_render_place_t *place,
     int32_t slot,
     mat4 view_proj,
     float pixels)
 {
     box_gpu_particles_t *s = gpu->particles;
-    int32_t j, count = s ? box_gpu_particle_order(s, v) : 0;
+    int32_t j, count = s ? box_gpu_particle_order(s, packet, v, place) : 0;
     if (!count) {
         goto done;
     }
@@ -1338,7 +1367,8 @@ bool box_gpu_particles_draw(
             continue;
         }
 
-        WGPURenderPipeline pipeline = box_gpu_particle_draw_pipeline(gpu, format, run->blend);
+        WGPURenderPipeline pipeline = box_gpu_particle_draw_pipeline(gpu, format, run->blend,
+            v->outer != 0);
         if (!pipeline) {
             break;
         }

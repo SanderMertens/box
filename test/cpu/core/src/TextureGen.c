@@ -10,8 +10,8 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
-#include <dirent.h>
-#include <unistd.h>
+#include "../../../dirent_test.h"
+#include "../../../../src/posix.h"
 #include "texture.h"
 #include "render.h"
 #include <box_render_null.h>

@@ -174,6 +174,8 @@ typedef struct DrawSlot {
     uint32_t rank;  /**< Rank of a 2D shape in the draw order of its tree (box_draw_order_t),
                      *   which lifts its depth over the elements drawn before it */
     int32_t clip;   /**< Clip index of the nearest ClipChildren ancestor of a 2D shape, 0 none */
+    int32_t plane;  /**< Index of the plane record of the layer group of a 2D shape in the clip
+                     *   buffer (box_draws_plane_of), 0 for none */
     int32_t slice;  /**< Index of the slice record of a sliced 2D shape in the clip buffer
                      *   (box_draws_slice_of), or of the polygon record of a polygon
                      *   (box_draws_polygon_of), 0 for none */
@@ -222,6 +224,9 @@ typedef struct box_draw_key_t {
     bool fixture;           /**< The shapes or a ChildOf ancestor have LightFixture: they cast
                              *   no shadow into the tile of a light inside their world bounds.
                              *   Only set with shadow */
+    ecs_entity_t owner;     /**< Sector or portal that owns the 3D shapes (box_sector_owner), 0
+                             *   for the outdoors: the views that cull by portals draw them only
+                             *   where they see it */
     bool surface;           /**< The shapes have a parametric surface: the batch has the
                              *   surface stream, its pages are of the surface store. The mesh
                              *   already tells surfaces apart, the bit selects the store */
@@ -230,6 +235,8 @@ typedef struct box_draw_key_t {
                              *   on frame store pages; other materials never pay for it */
     bool bake;              /**< Static 3D instances without NoBake of a scene with LightBake or
                              *   ReflectionBake, drawn by the captures */
+    bool carried;           /**< Opaque 3D instances without NoBake that a mover carries,
+                             *   drawn by the captures of a sector grid */
     bool box_shadow;        /**< The shadows of 2D shapes (BoxShadow), drawn with the
                              *   fs_shadow entry point of the 2D shape shader */
     bool slice;             /**< Rects with an ImageSlice, drawn with the fs_slice entry point
@@ -291,6 +298,8 @@ typedef struct TextSlots {
     ecs_vec_t slots; /**< box_draw_glyph_slot_t */
     uint32_t rank;   /**< Rank of the glyphs in the draw order of the tree of the Text, above
                       *   the shape of its entity */
+    int32_t plane;   /**< Index of the plane record of the layer group of the glyphs in the clip
+                      *   buffer, 0 for none */
 } TextSlots;
 
 /** Component id of TextSlots */
@@ -308,6 +317,8 @@ typedef struct BoxShadowSlot {
     int32_t slot;   /**< Slot of the shadow in the batch */
     uint32_t rank;  /**< Rank of the shadow in the draw order of the tree of the entity, below
                      *   the shape of its entity */
+    int32_t plane;  /**< Index of the plane record of the layer group of the shadow in the clip
+                     *   buffer, 0 for none */
 } BoxShadowSlot;
 
 /** Component id of BoxShadowSlot */
@@ -370,6 +381,8 @@ typedef struct box_draw_material_t {
     int32_t slice;              /**< Slice record index of a sliced 2D shape, polygon record
                                  *   index of a polygon, 0 for none */
     uint32_t rank;              /**< Rank of a 2D shape or glyph in the draw order of its tree */
+    int32_t plane;              /**< Plane record index of the layer group of a 2D shape or
+                                 *   glyph, 0 for none */
 } box_draw_material_t;
 
 /** What the record a material transition patches is */
@@ -488,7 +501,8 @@ typedef struct box_draw_transition_range_t {
 
 /** A blended instance of a view, ordered back to front by its view depth */
 typedef struct box_draw_sorted_t {
-    float depth;            /**< View space z of the instance origin, smaller is farther */
+    float depth;            /**< View space z of the instance origin, of the farthest point of a
+                             *   Water, smaller is farther */
     bool atmosphere;        /**< The instance is a layer around the ground of a planet
                              *   (box_draws_layer) */
     int32_t batch;          /**< Index of the batch */
@@ -770,6 +784,9 @@ typedef struct box_draw_clips_t {
     ecs_map_t floats;       /**< Float with LayoutFloat.hide_clipped to its clip index, whose
                              *   area is empty while its anchor is clipped out; freed in a send
                              *   once the float is gone or no longer hides */
+    ecs_map_t planes;       /**< Anchor of a layer group to the clip index of its plane record
+                             *   (box_draws_plane_of); freed when the order no longer has the
+                             *   group or the anchor is gone */
     ecs_vec_t entities;     /**< ecs_entity_t per clip index, 0 for a free index */
     ecs_vec_t records;      /**< box_render_clip_t per clip index, as the backend has them */
     ecs_vec_t stale;        /**< bool per clip index: the record of its ClipChildren element is

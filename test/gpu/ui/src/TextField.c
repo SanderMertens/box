@@ -527,7 +527,7 @@ void TextField_budget_pages(void) {
         /* Text that comes and goes reuses the pages */
         char *sets[5];
         for (k = 0; k < 3; k ++) {
-            buf = (ecs_strbuf_t)ECS_STRBUF_INIT;
+            buf = ECS_STRBUF_INIT;
             count = 0;
             for (c = 0x21 + k * 30; count < 30; c ++) {
                 if (c >= 0x7F && c < 0xA1) {
@@ -572,7 +572,7 @@ void TextField_budget_pages(void) {
 
         /* A hidden text keeps its glyphs while other text passes through the pages */
         for (k = 0; k < 5; k ++) {
-            buf = (ecs_strbuf_t)ECS_STRBUF_INIT;
+            buf = ECS_STRBUF_INIT;
             count = 0;
             for (c = 0x21 + k * 18; count < 18; c ++) {
                 ecs_strbuf_appendch(&buf, (char)c);
@@ -625,7 +625,7 @@ void TextField_budget_pages(void) {
         /* Four texts swap their values in one frame */
         ecs_entity_t texts[4];
         for (k = 0; k < 4; k ++) {
-            buf = (ecs_strbuf_t)ECS_STRBUF_INIT;
+            buf = ECS_STRBUF_INIT;
             count = 0;
             for (c = 0x21 + k * 30; count < 30; c ++) {
                 ecs_strbuf_appendch(&buf, (char)c);

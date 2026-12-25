@@ -14,7 +14,9 @@
 #include "gpu_atmosphere.h"
 #include "gpu_cloud_dome.h"
 #include "gpu_planar.h"
+#include "gpu_portal_stencil.h"
 #include "gpu_texture.h"
+#include "portal_marks.h"
 
 #ifdef BOX_RENDER_WGPU
 
@@ -108,6 +110,8 @@ typedef struct box_gpu_atmos_view_t {
     int32_t builds;                 /**< Builds of those LUTs then */
     int32_t revision;               /**< Revision of the shader of the pipelines then */
     bool fog_written;               /**< The fog color was written from that sky view */
+    bool sky_written;               /**< The sky view was written then, indoor views skip it */
+    bool aerial_written;            /**< The aerial perspective was written then */
     WGPUBuffer mirrors[BOX_PLANAR_REFLECTION_MAX]; /**< Uniforms of the sky of each planar
                                      *   reflection slot, created on first use */
     box_gpu_group_t groups[BOX_RENDER_ATMOS_PASSES]; /**< Bind group of each pass it runs */
@@ -1184,7 +1188,7 @@ static box_gpu_atmos_view_t* box_gpu_atmos_view_find(
     int32_t i;
     for (i = 0; i < ecs_vec_count(&a->views); i ++) {
         box_gpu_atmos_view_t *s = *ecs_vec_get_t(&a->views, box_gpu_atmos_view_t*, i);
-        if (s->target == t->handle && s->view == v->view) {
+        if (s->target == t->handle && s->view == v->key) {
             result = s;
             break;
         }
@@ -1250,7 +1254,7 @@ static box_gpu_atmos_view_t* box_gpu_atmos_view(
     if (!result) {
         result = ecs_os_calloc_t(box_gpu_atmos_view_t);
         result->target = t->handle;
-        result->view = v->view;
+        result->view = v->key;
         result->uniforms = box_gpu_atmos_uniform_buffer(gpu);
         result->sky = box_gpu_atmos_texture(gpu, BOX_RENDER_ATMOS_SKY_WIDTH,
             BOX_RENDER_ATMOS_SKY_HEIGHT, 1, &result->sky_view);
@@ -1362,9 +1366,35 @@ static void box_gpu_atmos_clouds(
     box_gpu_atmos_uniforms_t *u)
 {
     const box_render_view_atmos_t *in = &v->atmos;
-    box_gpu_atmos_cloud_layers(gpu, in->clouds, in->sky ? in->cloud_count : 0,
+    bool drawn = in->sky && box_render_portal_outdoors(v);
+    box_gpu_atmos_cloud_layers(gpu, in->clouds, drawn ? in->cloud_count : 0,
         in->km_per_unit, u, s->clouds);
 }
+
+/** Check whether a view reads its aerial perspective volume: only its surfaces do, through
+ * aerial perspective, so a view without it skips the volume when it cannot see the outdoors.
+ *
+ * @param v The view
+ * @return Whether the volume is rendered
+ */
+static bool box_gpu_atmos_aerial_needed(
+    const box_render_view_t *v)
+{
+    return box_render_portal_outdoors(v) || (v->features & BOX_RENDER_FEATURE_AERIAL) != 0;
+}
+
+/** Check whether a view reads its sky view LUT: its sky and clouds do when it sees the outdoors,
+ * its aerial perspective volume and its fog in scatter color do indoors too.
+ *
+ * @param v The view
+ * @return Whether the LUT is rendered
+ */
+static bool box_gpu_atmos_sky_needed(
+    const box_render_view_t *v)
+{
+    return box_gpu_atmos_aerial_needed(v) || box_gpu_atmos_has_fog(v);
+}
+
 
 /** Record the pass that writes the fog in scatter color of a view from its sky view.
  *
@@ -1437,10 +1467,13 @@ void box_gpu_atmosphere_view(
     box_gpu_atmos_clouds(gpu, v, s, &u);
     box_gpu_atmos_lits(gpu, encoder, &u, s->clouds, s->lit);
     bool fog = box_gpu_atmos_has_fog(v);
+    bool sky_needed = box_gpu_atmos_sky_needed(v);
+    bool aerial_needed = box_gpu_atmos_aerial_needed(v);
     bool same = s->luts == l && s->builds == l->builds && s->revision == a->pipelines.revision;
     box_gpu_cloud_dome_plan_t plan = box_gpu_cloud_dome_plan(gpu, &s->dome, &u, s->clouds,
         box_gpu_cloud_dome_size((float)t->desc.render_height, proj), same);
-    bool sky_same = same && box_gpu_atmos_sky_equal(&u, &s->last);
+    bool sky_same = same && (s->sky_written || !sky_needed) &&
+        (s->aerial_written || !aerial_needed) && box_gpu_atmos_sky_equal(&u, &s->last);
 
     if (sky_same) {
         if (fog && s->fog_written) {
@@ -1458,6 +1491,8 @@ void box_gpu_atmosphere_view(
     s->builds = l->builds;
     s->revision = a->pipelines.revision;
     s->fog_written = fog;
+    s->sky_written = sky_needed;
+    s->aerial_written = aerial_needed;
 
     uint64_t size = sizeof(box_gpu_atmos_uniforms_t);
     WGPUBindGroupEntry sky[5] = {
@@ -1475,11 +1510,18 @@ void box_gpu_atmosphere_view(
         { .binding = 4, .textureView = s->sky_view },
         { .binding = 6, .textureView = s->aerial_view }
     };
-    box_gpu_atmos_dispatch(gpu, encoder, BOX_RENDER_ATMOS_SKY, s->groups, sky, 5,
-        BOX_RENDER_ATMOS_SKY_WIDTH, BOX_RENDER_ATMOS_SKY_HEIGHT, 1);
-    box_gpu_atmos_dispatch(gpu, encoder, BOX_RENDER_ATMOS_AERIAL, s->groups, aerial, 6,
-        BOX_RENDER_ATMOS_AERIAL_SIZE, BOX_RENDER_ATMOS_AERIAL_SIZE,
-        BOX_RENDER_ATMOS_AERIAL_SIZE);
+    if (sky_needed) {
+        box_gpu_atmos_dispatch(gpu, encoder, BOX_RENDER_ATMOS_SKY, s->groups, sky, 5,
+            BOX_RENDER_ATMOS_SKY_WIDTH, BOX_RENDER_ATMOS_SKY_HEIGHT, 1);
+        gpu->pending.sky_views ++;
+    }
+
+    if (aerial_needed) {
+        box_gpu_atmos_dispatch(gpu, encoder, BOX_RENDER_ATMOS_AERIAL, s->groups, aerial, 6,
+            BOX_RENDER_ATMOS_AERIAL_SIZE, BOX_RENDER_ATMOS_AERIAL_SIZE,
+            BOX_RENDER_ATMOS_AERIAL_SIZE);
+    }
+
     if (fog) {
         box_gpu_atmos_fog(gpu, encoder, packet, l, s);
     }
@@ -1572,6 +1614,7 @@ static WGPURenderPipeline box_gpu_atmos_sky_pipeline(
 {
     return box_gpu_pipeline_set_get(gpu, &a->sky_pipelines, 0, &(box_gpu_pass_desc_t){
         .shader = BOX_RENDER_SHADER_ATMOSPHERE,
+        .portal = true,
         .layout = a->sky_pipeline_layout,
         .vertex = "sky_vs",
         .fragment = "sky_fs",
@@ -1642,7 +1685,10 @@ bool box_gpu_atmosphere_draw_sky_mirrored(
     box_gpu_atmos_luts_t *l = v->atmos.sky ? box_gpu_atmos_luts_ready(a, v->atmosphere) : NULL;
     box_gpu_atmos_view_t *s = l ? box_gpu_atmos_view_find(a, t, v) : NULL;
     bool result = false;
-    if (!s || mirror < 0 || mirror >= BOX_PLANAR_REFLECTION_MAX) {
+    if (!s || mirror < 0 || mirror >= BOX_PLANAR_REFLECTION_MAX ||
+        !box_render_portal_outdoors(v))
+    {
+
         goto done;
     }
 

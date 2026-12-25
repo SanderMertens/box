@@ -58,7 +58,19 @@ typedef struct box_pick_ray_t {
     float max_distance;  /**< Distance to the far plane, 0 for none */
     bool ortho;          /**< The camera is orthographic: floating elements draw over the rest */
     ecs_entity_t ignore; /**< Entity whose subtree the ray passes through, 0 for none */
+    ecs_entity_t from;   /**< Camera or actor the ray starts at: the ray starts in the sector it
+                          *   carries (InSector), else in the sector that holds it, and hits only
+                          *   what the sectors it passes portals into own; 0 to start at the
+                          *   origin */
 } box_pick_ray_t;
+
+/** The sector a ray of a scene with sectors starts in (box_pick_sector_begin) */
+typedef struct box_pick_sector_t {
+    const struct box_portal_index_t *index; /**< Portal index of a perspective ray of a scene
+                                             *   with sectors, else NULL */
+    int32_t sector;          /**< Sector the ray starts in */
+    vec3 start;              /**< Point the ray starts at, from which it walks through portals */
+} box_pick_sector_t;
 
 /** The entity a held button captured, whose events it keeps until the button is released */
 typedef struct box_pick_capture_t {
@@ -296,6 +308,36 @@ void box_pick_hit(
     const box_pick_ray_t *ray,
     PickHit *out);
 
+/** Find the sector a perspective ray of a scene with sectors starts in: the sector its camera or
+ * actor (from) carries, else the one that holds where it starts.
+ *
+ * @param world The world
+ * @param ray The ray
+ * @param out Receives the sector, without an index for a ray of a scene without sectors or an
+ * orthographic ray
+ */
+void box_pick_sector_begin(
+    const ecs_world_t *world,
+    const box_pick_ray_t *ray,
+    box_pick_sector_t *out);
+
+/** Check whether a ray reaches an entity it hits in the sector it is in there: the sector it
+ * starts in, or one it passed a portal into on its way to the hit.
+ *
+ * @param world The world
+ * @param sector The sector the ray starts in (box_pick_sector_begin)
+ * @param ray The ray
+ * @param e The entity
+ * @param t Distance of the hit along the ray
+ * @return Whether the sector holds what the entity belongs to, true without sectors
+ */
+bool box_pick_sector_admits(
+    const ecs_world_t *world,
+    const box_pick_sector_t *sector,
+    const box_pick_ray_t *ray,
+    ecs_entity_t e,
+    float t);
+
 /** Check whether an entity is an entity or one of its descendants.
  *
  * @param world The world
@@ -516,5 +558,18 @@ void BoxPickingUpdate(
  */
 void box_picking_commands_init(
     ecs_world_t *world);
+
+/** Check whether a hit is within the PickRange of its entity, the nearest one on the path from
+ * the entity up to its root (picking/range.c).
+ *
+ * @param world The world
+ * @param e The entity that was hit
+ * @param t Distance of the hit along the ray
+ * @return Whether no PickRange limits the hit or it is within the distance
+ */
+bool box_pick_in_range(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    float t);
 
 #endif

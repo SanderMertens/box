@@ -1,0 +1,329 @@
+{
+    "id": "portal",
+    "type": "application",
+    "value": {
+        "public": false,
+        "use": [
+            "box",
+            "box.render_null"
+        ]
+    },
+    "lang.c": {
+        "include": [
+            "../../../src/portal",
+            "../../../src/render",
+            "../../../src/texture",
+            "../../../src/geometry",
+            "../../../src/spatial"
+        ]
+    },
+    "test": {
+        "testsuites": [
+            {
+                "id": "PortalSealed",
+                "testcases": [
+                    "frozen_closed_room",
+                    "frozen_through_entry",
+                    "live_closed_room"
+                ]
+            },
+            {
+                "id": "PortalWater",
+                "testcases": [
+                    "opening_wet_and_clipped",
+                    "window_region_wet",
+                    "room_dry",
+                    "camera_view_clipped",
+                    "capture_copies_clip"
+                ]
+            },
+            {
+                "id": "PortalPass",
+                "testcases": [
+                    "standing_shares_region",
+                    "far_marks_region"
+                ]
+            },
+            {
+                "id": "PortalCctv",
+                "testcases": [
+                    "lists_cameras",
+                    "camera_pans",
+                    "click_selects_camera",
+                    "feed_renders_while_seen",
+                    "feed_keeps_interval",
+                    "offline_feed_renders_nothing",
+                    "closed_door_hides_screen"
+                ]
+            },
+            {
+                "id": "Portal",
+                "testcases": [
+                    "sector_at",
+                    "sector_at_outdoors",
+                    "sector_at_bend",
+                    "sector_boxes",
+                    "portal_sides",
+                    "camera_sector_is_root",
+                    "closed_portal_blocks",
+                    "closed_room_sees_itself",
+                    "frustum_narrows",
+                    "frustum_narrows_twice",
+                    "portal_out_of_frustum",
+                    "outdoors_through_portal",
+                    "from_outdoors",
+                    "wrong_side_not_entered",
+                    "eye_in_opening",
+                    "eye_in_opening_not_reentered",
+                    "cover_keeps_index",
+                    "pass_through_keeps_frustum",
+                    "sky_only",
+                    "occluder_hides_portal",
+                    "owner_own_pair",
+                    "owner_inherited",
+                    "owner_of_portal",
+                    "unowned_is_outdoors",
+                    "owned_seen_only_with_sector",
+                    "block_layout",
+                    "block_sees_unbounded",
+                    "block_without_sectors",
+                    "scene_scoping",
+                    "index_follows_changes",
+                    "parent_transform"
+                ]
+            },
+            {
+                "id": "PortalShape",
+                "testcases": [
+                    "union_of_floors",
+                    "hole_filled",
+                    "in_own_sector",
+                    "turned_floor",
+                    "given_shape_kept",
+                    "no_floor",
+                    "split_floor",
+                    "index_uses_shape",
+                    "follows_script_update",
+                    "follows_script_reload"
+                ]
+            },
+            {
+                "id": "PortalHeight",
+                "testcases": [
+                    "top_of_walls",
+                    "grouped_walls",
+                    "in_own_sector",
+                    "turned_wall",
+                    "given_height_kept",
+                    "inner_sector_left_out",
+                    "no_walls",
+                    "index_uses_height",
+                    "follows_script_update"
+                ]
+            },
+            {
+                "id": "PortalDoor",
+                "testcases": [
+                    "starts_shut",
+                    "open_portal_without_door",
+                    "opens_when_asked",
+                    "shuts_again",
+                    "panel_slides",
+                    "traversal_follows",
+                    "open_state_without_door",
+                    "auto_opens_for_actor",
+                    "auto_radius",
+                    "locked_stays_shut",
+                    "slides_down_with_lift",
+                    "speed",
+                    "ship_style"
+                ]
+            },
+            {
+                "id": "PortalScreen",
+                "testcases": [
+                    "lists_doors",
+                    "lock_shuts_door",
+                    "unlock_opens_again",
+                    "lockdown_and_release",
+                    "out_of_range"
+                ]
+            },
+            {
+                "id": "PortalLight",
+                "testcases": [
+                    "apertures",
+                    "door_opening",
+                    "light_sector",
+                    "through_neighbours",
+                    "through_sun",
+                    "reaches",
+                    "owner_reaches",
+                    "shade_sectors",
+                    "shade_facing",
+                    "shade_fog_chain",
+                    "shade_unseen_fog",
+                    "shade_throughs",
+                    "shade_without_traversal",
+                    "shade_without_sectors",
+                    "ship_door"
+                ]
+            },
+            {
+                "id": "PortalPower",
+                "testcases": [
+                    "lit_at_start",
+                    "tripped_breaker_darkens_sector",
+                    "all_units_stopped_darkens_everything",
+                    "one_unit_is_enough",
+                    "start_restores"
+                ]
+            },
+            {
+                "id": "PortalPowerScreen",
+                "testcases": [
+                    "shows_sectors",
+                    "breaker_button",
+                    "load_shed_and_restore",
+                    "no_power",
+                    "generator_shows_unit",
+                    "generator_stop_and_start"
+                ]
+            },
+            {
+                "id": "PortalGauge",
+                "testcases": [
+                    "shows_label_and_value",
+                    "bar_follows_fraction",
+                    "bar_stays_in_track",
+                    "color",
+                    "readout"
+                ]
+            },
+            {
+                "id": "PortalShip",
+                "testcases": [
+                    "chart_marks",
+                    "chart_ship_mark",
+                    "harbour",
+                    "engine",
+                    "navigation",
+                    "helm"
+                ]
+            },
+            {
+                "id": "PortalMover",
+                "testcases": [
+                    "sector_at_turned",
+                    "sector_at_follows_moves",
+                    "traverse_turned",
+                    "owner_moves_with_sector",
+                    "block_sees_turned",
+                    "shade_sector_turned",
+                    "frozen_follows_mover",
+                    "built_leaning"
+                ]
+            },
+            {
+                "id": "PortalFacility",
+                "testcases": [
+                    "counts_doors_and_sectors",
+                    "follows_doors_and_power",
+                    "shows_viewer_room"
+                ]
+            },
+            {
+                "id": "PortalTopology",
+                "testcases": [
+                    "coincident_sides",
+                    "walker_stays_until_crossing",
+                    "sector_at_tree",
+                    "codes_stay",
+                    "place_holds_one_of_twins",
+                    "paths_through_portals"
+                ]
+            },
+            {
+                "id": "Streaming",
+                "testcases": [
+                    "entity_loads_on_request",
+                    "budget_splits_frames",
+                    "unload_deletes_content",
+                    "missing_prefab_fails",
+                    "auto_waits_for_want",
+                    "release_unloads_when_unwanted",
+                    "release_while_reading",
+                    "array_content_unloads",
+                    "file_loads_content",
+                    "file_unload_and_reload",
+                    "missing_file_fails",
+                    "broken_file_fails",
+                    "context_copies_content",
+                    "context_builds_in_turn",
+                    "context_broken_file_fails",
+                    "unload_spreads_frames",
+                    "unload_wanted_again",
+                    "unload_while_copying",
+                    "quit_while_unloading"
+                ]
+            },
+            {
+                "id": "SectorApi",
+                "testcases": [
+                    "sector_of",
+                    "admits_coincident",
+                    "volume_alone_is_no_sector",
+                    "admits_after_sector_build",
+                    "filter_query",
+                    "enter_leave_events",
+                    "apart"
+                ]
+            },
+            {
+                "id": "WarpClip",
+                "testcases": [
+                    "plane_keeps_far_sector",
+                    "eye_in_far_sector"
+                ]
+            },
+            {
+                "id": "PortalStream",
+                "testcases": [
+                    "status_sequence",
+                    "budget_per_frame",
+                    "door_waits_for_sector",
+                    "unload_frees_content",
+                    "unloaded_not_traversed",
+                    "script_follows_status",
+                    "walker_stays_out_of_unloaded",
+                    "view_loads_sector",
+                    "sensor_loads_sector",
+                    "unload_frees_draws"
+                ]
+            },
+            {
+                "id": "PortalWarp",
+                "testcases": [
+                    "round_trip",
+                    "link_inferred",
+                    "actor_crosses",
+                    "beside_opening",
+                    "unloaded_shut",
+                    "sensor_loads",
+                    "moving_end",
+                    "dormant_end",
+                    "walk_noted_when_asked",
+                    "walk_turned",
+                    "walk_as_plain_portal",
+                    "walk_occluders_by_side",
+                    "walk_limit",
+                    "walk_eye_in_opening",
+                    "walk_shut",
+                    "light_as_plain_portal",
+                    "light_shut",
+                    "light_taken"
+                ]
+            }
+        ]
+    }
+}

@@ -164,6 +164,9 @@ ECS_STRUCT(ParticleEmitter, {
     ecs_entity_t ground;    /**< TerrainSampled terrain a world space emitter stands on: a spawn is
                              *   raised by its height at its X and Z, and dies where no tile draws.
                              *   Default 0 for none */
+    bool ride;              /**< Keep the particles in the space of the mover the emitter rides,
+                             *   its nearest ancestor owning DynamicTransform, as local keeps
+                             *   them in its own, which wins; world space without a mover */
 });
 
 /** What an emitter with ParticlePlayback does this frame */

@@ -32,6 +32,8 @@
 #include "packet_water.h"
 #include "stats.h"
 #include "../terrain/terrain.h"
+#include "../portal/portal.h"
+#include "portals.h"
 
 ECS_COMPONENT_DECLARE(DrawSlot);
 
@@ -640,8 +642,9 @@ static ecs_entity_t box_draws_scene(
     return result;
 }
 
-/** Set the bake flag of a key, so captures tell static shapes apart: an opaque shape that
- * doesn't move, in a scene whose root (or the singleton) has LightBake or ReflectionBake.
+/** Set the bake flags of a key, so captures tell static shapes (bake: opaque, not moving, in a
+ * scene whose root has LightBake or ReflectionBake) and opaque shapes a mover carries (carried,
+ * for sector grids) apart.
  *
  * @param world The world
  * @param e The entity
@@ -659,6 +662,8 @@ static void box_draws_key_bake(
         !ecs_has_id(world, e, NoBake) && !box_projection_anchored(world, e) &&
         (ecs_has(world, key->scene ? key->scene : ecs_id(LightBake), LightBake) ||
          ecs_has(world, key->scene ? key->scene : ecs_id(ReflectionBake), ReflectionBake));
+    key->carried = allowed && key->blend == Opaque && !ecs_has_id(world, e, NoBake) &&
+        (key->mover || ecs_has_id(world, e, DynamicTransform));
 }
 
 /** Mark every shape in the batches of the scene of the entities of an observer event, after
@@ -979,6 +984,7 @@ bool box_draws_key(
         !ecs_get_target_for_id(world, e, EcsChildOf, NoShadow);
     key->fixture = key->shadow && (ecs_has_id(world, e, LightFixture) ||
         ecs_get_target_for_id(world, e, EcsChildOf, LightFixture) != 0);
+    key->owner = box_sector_owner(world, e);
     key->wind = !shape2d && (key->features & BOX_RENDER_FEATURE_WIND) &&
         ecs_get(world, e, WindSway) != NULL;
     key->skin = !shape2d && kind == (float)BOX_SKIN_SURFACE;
@@ -1260,6 +1266,7 @@ write:
         s->clip = clip;
         material.clip = clip;
         material.rank = s->rank;
+        material.plane = s->plane;
         bool polygon = material.shape2d->kind == BOX_SHAPE2D_POLYGON;
         int32_t slice = material.shape2d->sliced ? box_draws_slice_of(d, e) :
             polygon ? box_draws_polygon_of(world, d, e, kinds & BOX_DRAW_SHADING) : 0;
@@ -1360,6 +1367,7 @@ void box_draws_shape_material(
         out->clip = s->clip;
         out->slice = s->slice;
         out->rank = s->rank;
+        out->plane = s->plane;
     }
 }
 
@@ -1455,10 +1463,11 @@ static void BoxRenderExtractDraws(
     d->stats.material_bytes = 0;
     box_draws_materials_resolve(world, d);
     box_draws_process(world, d);
-    box_draws_clips_send(world, d, p);
     box_draws_order_update(world, d);
+    box_draws_clips_send(world, d, p);
     box_render_terrain_draws(world, d);
     box_draws_send(world, d, p);
+    box_render_portals_owners(world, p);
     box_draws_send_outlines(world, d, p);
     RenderStatus *status = ecs_singleton_get_mut(world, RenderStatus);
     if (status) {
@@ -1699,6 +1708,9 @@ static void box_draws_observers(
         .events = { EcsOnAdd, EcsOnRemove } }, BoxDrawsOnMove);
     box_draws_observer(world, "DrawsOnLightFixture", (ecs_observer_desc_t){
         .query.terms = {{ .id = LightFixture }},
+        .events = { EcsOnAdd, EcsOnRemove } }, BoxDrawsOnMove);
+    box_draws_observer(world, "DrawsOnInSector", (ecs_observer_desc_t){
+        .query.terms = {{ .id = ecs_pair(InSector, EcsWildcard) }},
         .events = { EcsOnAdd, EcsOnRemove } }, BoxDrawsOnMove);
     box_draws_observer(world, "DrawsOnScene", (ecs_observer_desc_t){
         .query.terms = {{ .id = ecs_id(Scene) }},

@@ -17,6 +17,7 @@
 #include "packet_light.h"
 #include "gpu_atmosphere.h"
 #include "gpu_texture.h"
+#include "gpu_portal_stencil.h"
 
 #ifdef BOX_RENDER_WGPU
 
@@ -189,6 +190,7 @@ static WGPURenderPipeline box_gpu_planet_pipeline(
 
     return box_gpu_pipeline_set_get(gpu, &f->pipelines, 0, &(box_gpu_pass_desc_t){
         .shader = BOX_RENDER_SHADER_PLANET_ATMOSPHERE,
+        .portal = true,
         .groups = f->pipeline_layout,
         .format = format,
         .blend = &box_gpu_blend_scatter,

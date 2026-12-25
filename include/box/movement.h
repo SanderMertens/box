@@ -63,6 +63,21 @@ ECS_STRUCT(PathFollow, {
     dvec3 offset;        /**< Added to the path points, default zero */
 });
 
+/** Pans the local Rotation about Y back and forth on a sine, as a security camera sweeps.
+ *
+ * Every frame Rotation.y = center + amplitude * sin(time * speed + phase), where time is the
+ * total world time in seconds; Rotation.x and Rotation.z stay as they are, so a pitched
+ * camera keeps its pitch while it pans (Rotation turns about Y, then about X).
+ *
+ * Implies Rotation and DynamicTransform.
+ */
+ECS_STRUCT(Pan, {
+    float center;        /**< Yaw in radians at the middle of the sweep */
+    float amplitude;     /**< Radians the yaw swings to either side, 0 holds it at center */
+    float speed;         /**< Angular frequency of the sine in radians per second */
+    float phase;         /**< Radians added to the angle of the sine, so sweeps run out of step */
+});
+
 /** Scroll along -X at a fraction of ParallaxScroll speed. Below wrap_min, add wrap_span to X.
  * EcsPostUpdate uses the speed set in EcsOnUpdate that frame. GameClock pauses scrolling with the
  * game unless the entity has UnscaledTime.

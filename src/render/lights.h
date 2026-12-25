@@ -12,6 +12,7 @@
 #include "packet_light.h"
 #include "packet_transition.h"
 #include "../atmosphere/atmosphere.h"
+#include "portal_lights.h"
 
 /** Counters of the light extract of a world */
 typedef struct box_render_lights_stats_t {
@@ -26,6 +27,10 @@ typedef struct box_render_lights_stats_t {
 /** Smallest range a light record of a transition writes, as a range of 0 is a directional
  * light */
 #define BOX_LIGHTS_MIN_RANGE (0.001f)
+
+/** Distance below which a point or spot light gets no brighter (LIGHT_MIN_DISTANCE of
+ * attenuation.wgsl) */
+#define BOX_LIGHTS_MIN_DISTANCE (0.01f)
 
 /** Linear value of every display encoded channel value */
 extern float box_lights_srgb[256];
@@ -44,6 +49,8 @@ typedef struct box_light_list_t {
     uint32_t buffer;        /**< Handle of the light buffer, 0 before it is created */
     uint32_t capacity;      /**< Lights the light buffer holds, 0 when the backend lacks it */
     uint32_t directional;   /**< Directional lights at the start of lights */
+    int32_t warped;         /**< Lights at the end of lights that were taken through a warp, which
+                             *   no view counts: its sectors name those that shine into them */
     ecs_vec_t lights;       /**< box_render_light_t of this frame */
     ecs_vec_t entities;     /**< ecs_entity_t, the entity of each light of this frame */
     ecs_vec_t modes;        /**< uint8_t, the LightBakeMode of each light of this frame */
@@ -88,7 +95,8 @@ typedef struct box_light_caster_t {
                              *   in every frame of the transition */
     float outer;            /**< Outer half angle in degrees of a spot light, the largest one
                              *   it renders while it transitions */
-    bool point;             /**< A point light, whose tile is octahedral */
+    bool point;             /**< A point light, whose tile is octahedral unless via is set */
+    uint32_t via;           /**< Of the light (box_render_light_t) */
 } box_light_caster_t;
 
 /** A tile the shadow atlas of a scene holds, as it last rendered or kept it */
@@ -96,6 +104,7 @@ typedef struct box_light_tile_t {
     ecs_entity_t light;     /**< Entity of the light */
     int32_t resolution;     /**< Its shadow_resolution */
     bool point;             /**< A point light tile */
+    uint32_t via;           /**< Of the light (box_render_light_t) */
     box_render_shadow_record_t record; /**< Its record, which holds the projection and place */
 } box_light_tile_t;
 
@@ -108,7 +117,8 @@ typedef struct box_light_atlas_t {
     float min_texels;       /**< ShadowAtlas.min_caster_texels the tiles rendered with */
     bool buffer;            /**< The backend has the tile buffer */
     ecs_vec_t records;      /**< box_render_shadow_record_t of this frame */
-    ecs_vec_t tiles;        /**< box_render_shadow_tile_t of this frame, as records */
+    ecs_vec_t tiles;        /**< box_render_shadow_tile_t of this frame, as records, then
+                             *   the ones beyond the warps */
     ecs_vec_t sent;         /**< box_render_shadow_record_t the tile buffer holds */
     ecs_vec_t known;        /**< box_light_tile_t, the tiles of the last frame, which the atlas
                              *   holds */
@@ -123,9 +133,12 @@ typedef struct box_light_tod_t {
     bool moon_found;        /**< The moon was collected in this frame */
 } box_light_tod_t;
 
-/** The lights of one scene */
+/** The lights of one scene, or of an apart sector of it that has a sun or a sky of its own
+ * (box_sector_place): its directional lights, Atmosphere and TimeOfDay are only here, everything
+ * else is that of the scene */
 typedef struct box_light_scene_t {
-    ecs_entity_t scene;     /**< Scene root, 0 for the default scene */
+    ecs_entity_t scene;     /**< Scene root, 0 for the default scene, or the apart sector */
+    ecs_entity_t root;      /**< Scene root of the apart sector, else scene */
     dvec3 origin;           /**< Render origin of the frame the light positions are relative to */
     bool has_lights;        /**< The scene has a light entity, even one that lights nothing */
     bool has_ambient;       /**< The scene has an AmbientLight */
@@ -145,6 +158,17 @@ typedef struct box_light_scene_t {
     box_light_atlas_t atlas; /**< The shadow atlas of the scene */
 } box_light_scene_t;
 
+/** A list of a scene without the lights of the sectors a place does not show, which light the
+ * captures of the probes of that place */
+typedef struct box_light_placed_t {
+    ecs_entity_t scene;     /**< Scene of the list (box_light_scene_t.scene) */
+    box_light_list_kind_t kind; /**< The list it was taken from */
+    uint32_t key;           /**< Key of the place (box_render_place_t.key) */
+    bool sun;               /**< It holds the directional lights of the list */
+    bool used;              /**< Captures asked for it since the last light extract */
+    box_light_list_t list;  /**< The lights */
+} box_light_placed_t;
+
 /** A view that point and spot lights of its scene are culled against */
 typedef struct box_light_cull_view_t {
     ecs_entity_t scene;     /**< Scene whose lights the view shades with */
@@ -152,6 +176,8 @@ typedef struct box_light_cull_view_t {
     vec3 eye;               /**< Position of its camera */
     float pixels;           /**< Pixels per world unit at a distance of 1 for a perspective
                              *   camera, 0 to cull by the frustum only */
+    bool rendered;          /**< The view renders this frame: the view of a texture surface
+                             *   whose schedule skips keeps no light on */
 } box_light_cull_view_t;
 
 /** Main thread state of the light extract */
@@ -168,10 +194,13 @@ typedef struct box_render_lights_t {
     box_render_transitions_t *transitions; /**< State of the transition extract, which lists
                                  *   the lights that transition, NULL without it */
     ecs_vec_t scenes;           /**< box_light_scene_t */
-    ecs_map_t lookup;           /**< Scene root plus one to the index of its scene plus one */
+    ecs_vec_t placed;           /**< box_light_placed_t, the lights of captures in sectors */
+    ecs_map_t lookup;           /**< Scene root or apart sector plus one to the index of its
+                                 *   scene plus one */
     box_render_handles_t buffers; /**< Light buffer handles */
     box_render_handles_t atlas_handles; /**< Shadow atlas handles */
     ecs_vec_t requests;         /**< box_render_shadow_request_t, scratch of the allocation */
+    ecs_vec_t beyond;           /**< box_render_shadow_tile_t, scratch: tiles beyond the warps */
     ecs_vec_t places;           /**< box_render_shadow_place_t, scratch of the allocation */
     ecs_vec_t order;            /**< box_render_shadow_order_t, scratch of the allocation */
     ecs_vec_t candidates;       /**< int32_t, scratch: the spot of each request */
@@ -182,6 +211,8 @@ typedef struct box_render_lights_t {
     bool default_sent;          /**< The backend has the buffer of the default sun */
     int32_t generation;         /**< Generation of the packets the state was sent with */
     ecs_vec_t cull_views;       /**< box_light_cull_view_t, the views of this frame */
+    box_render_portal_lights_t *portals; /**< What the views see of the sectors of portal-room
+                                 *   scenes, which culls and shades their lights */
     bool cull;                  /**< Lights are culled in this frame: no reflection probe or
                                  *   planar reflection renders the lights of a scene beyond its
                                  *   views */
@@ -208,13 +239,15 @@ void box_lights_cull_views(
  * @param s The scene of the light
  * @param transform World transform of the light
  * @param range Range of the light before the scale of its transform
+ * @param owner Sector or portal that owns the light (box_sector_owner), 0 for the outdoors
  * @return Whether the light is culled
  */
 bool box_lights_culled(
     box_render_lights_t *l,
     const box_light_scene_t *s,
     const WorldTransform *transform,
-    float range);
+    float range,
+    ecs_entity_t owner);
 
 /** Find the lights of a scene, adding an entry when it has none.
  *
@@ -352,6 +385,73 @@ void box_lights_collect_leaving(
     ecs_world_t *world,
     box_render_lights_t *l);
 
+/** Prepare an empty list of lights.
+ *
+ * @param list The list
+ */
+void box_lights_list_init(
+    box_light_list_t *list);
+
+/** Free a list of lights; its light buffer is released by the caller.
+ *
+ * @param list The list
+ */
+void box_lights_list_fini(
+    box_light_list_t *list);
+
+/** Empty a list of lights for a new frame, keeping its light buffer.
+ *
+ * @param list The list
+ */
+void box_lights_list_clear(
+    box_light_list_t *list);
+
+/** Append a light to a list.
+ *
+ * @param list The list
+ * @param e The light entity
+ * @param mode The bake mode of the light
+ * @param light The light, directional when its range is 0
+ */
+void box_lights_append(
+    box_light_list_t *list,
+    ecs_entity_t e,
+    LightBakeMode mode,
+    const box_render_light_t *light);
+
+/** Send the light buffer of a list when the backend lacks it or it changed, with a handle of
+ * the light buffers of the state.
+ *
+ * @param l The state
+ * @param s The list
+ * @param p The packet
+ */
+void box_lights_send_list(
+    box_render_lights_t *l,
+    box_light_list_t *s,
+    box_render_packet_t *p);
+
+/** Destroy the light buffer of a list when it has one.
+ *
+ * @param l The state
+ * @param list The list
+ * @param p The packet, receives the destroy of the light buffer
+ */
+void box_lights_release(
+    box_render_lights_t *l,
+    box_light_list_t *list,
+    box_render_packet_t *p);
+
+/** Point view lights at the light buffer of a list: its handle, its lights and the first
+ * directional light as the sun.
+ *
+ * @param list The list
+ * @param out Receives the lights, the ambient left as it is
+ */
+void box_lights_list_view(
+    const box_light_list_t *list,
+    box_render_view_lights_t *out);
+
 /** Register the system that sends the lights of every scene and the lights of every view.
  *
  * Lights are collected per scene into a light buffer that is uploaded when it changed; every
@@ -386,6 +486,25 @@ void box_render_lights_patch(
     const float *values,
     const Rgb *rgb,
     box_render_light_t *light);
+
+/** Get the diffuse light of a room on a level surface that faces up: the ambient light of its
+ * sector and its point and spot lights, without their shadows, as a Lambert surface of color 1
+ * reflects them. Lights that shine in through a portal are left out.
+ *
+ * @param world The world, after its light extract
+ * @param scene Scene whose lights light it
+ * @param index The sector index
+ * @param sector Index of the sector of the room, above 0
+ * @param point Point of the surface, relative to the render origin
+ * @param out Receives the light
+ */
+void box_render_lights_up(
+    const ecs_world_t *world,
+    ecs_entity_t scene,
+    const box_sector_index_t *index,
+    int32_t sector,
+    const float *point,
+    vec3 out);
 
 /** Get the state of the light extract of a world, valid as long as the world.
  *

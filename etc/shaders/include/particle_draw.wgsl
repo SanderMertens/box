@@ -1,7 +1,7 @@
 #pragma once
 
 struct EmitterBlock {
-    @size(544) emitter: Emitter,
+    @size(608) emitter: Emitter,
 };
 
 // Slots of a pool one entry of the chunk buffer holds, BOX_GPU_PARTICLE_CHUNK

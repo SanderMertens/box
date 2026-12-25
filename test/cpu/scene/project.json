@@ -12,6 +12,7 @@
         "include": [
             "../../../src/render",
             "../../../src/spatial",
+            "../../../src/portal",
             "../../../src/texture",
             "../../../src/terrain",
             "../../../src/pcg"
@@ -183,6 +184,7 @@
                     "idle_update_visits_nothing",
                     "static_revision",
                     "overlap_shapes",
+                    "sector_only",
                     "shape_owner"
                 ]
             },
@@ -258,6 +260,16 @@
                 ]
             },
             {
+                "id": "Layer",
+                "testcases": [
+                    "camera_divides_position",
+                    "camera_keeps_rotation_and_lens",
+                    "proxy_shrinks",
+                    "children_follow_same_frame",
+                    "no_source_stays"
+                ]
+            },
+            {
                 "id": "ChunkGrid",
                 "testcases": [
                     "rings",
@@ -281,6 +293,15 @@
                     "budget_ms_keeps_returning_cells",
                     "idle_no_work",
                     "walk_matches_every_frame"
+                ]
+            },
+            {
+                "id": "ScriptTemplate",
+                "testcases": [
+                    "shared_children_instantiated",
+                    "delete_instance_with_shared_children",
+                    "delete_parent_with_shared_children",
+                    "fini_with_shared_children"
                 ]
             },
             {

@@ -40,6 +40,8 @@ typedef struct box_gpu_cull_pool_key_t {
     uint32_t instances;             /**< Instance page of the batch */
     uint32_t surface;               /**< The batch draws parametric surfaces */
     uint32_t dormant;               /**< The draw is dormant */
+    uint32_t sector;                /**< Owner code of the batch, whose portal region the draws of
+                                     *   a view test, 0 for casters */
     uint8_t flags[8];               /**< Cutout, wind, range, shadow, data, late phase, texture
                                      *   blend and layers of the batch */
 } box_gpu_cull_pool_key_t;
@@ -215,6 +217,7 @@ static int32_t box_gpu_cull_pool_find(
     key.instances = b->instances;
     key.surface = b->surface;
     key.dormant = d->dormant;
+    key.sector = casters ? 0 : b->sector;
     key.flags[0] = b->cutout | ((!casters && b->clip_only) << 1);
     key.flags[1] = b->wind;
     key.flags[2] = box_render_batch_ranged(b);
@@ -285,7 +288,8 @@ static void box_gpu_cull_pool_runs(
             args[2] = 0;
             args[3] = gpu->first_instance ? p->base[mode] : 0;
             args[4] = args[3];
-            args[5] = 0;
+            args[BOX_GPU_DRAW_ASSETS] = 0;
+            args[BOX_GPU_DRAW_OWNER] = 0;
         }
     }
 }

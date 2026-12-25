@@ -1,0 +1,104 @@
+// The island: a height field Terrain (grass, sand below the beach line) read from
+// island_height.png, the flat seabed and the sea at y -1.2, one plain quad without a waterline
+// cut-out (the engine keeps water out of the hull by a stencil).
+//
+// island_height.png holds the heights of the island of the WebGPU-Entities portal-bunker-compound
+// scenario on a 0.5 m grid from x -80, z -70 (273 by 361 pixels): red and green the height as 16
+// bits over -14..2 m, blue 255 where grass grows.
+
+// The stairwell (x -14..-6, z 1..5) is a sector under the terrain, which the outdoors owns, so the
+// terrain is seen and walked from the stairwell and the rooms below it only through their portals.
+using box.transform
+using box.geometry
+using box.light
+using box.material
+using box.texture
+using box.terrain
+
+// The heightmap, sampled as stored
+island_height_map { Path: {path: "etc/scenes/portal_bunker/island_height.png"} }
+
+// The layers of the ground: the textures of BunkerMat_sand and BunkerMat_grass tinted by their
+// colors, as the terrain has one Rgb for both
+island_sand_albedo {
+  img { nodes.Image: {texture: BunkerTex_noise} }
+  tinted { nodes.Multiply: {a: img, b_value: {0.3419, 0.2747, 0.147, 1}} }
+  Graph: {output: tinted, width: 512}
+}
+
+island_grass_albedo {
+  img { nodes.Image: {texture: BunkerTex_grass} }
+  tinted { nodes.Multiply: {a: img, b_value: {0.0545, 0.1329, 0.0222, 1}} }
+  Graph: {output: tinted, width: 512}
+}
+
+island_sand_layer {
+  PbrTextures: {albedo: island_sand_albedo}
+  TerrainMaterial: {size: 2.2222, sharpness: 0, variation: {tiling: 0, macro: 0}}
+}
+
+island_grass_layer {
+  PbrTextures: {albedo: island_grass_albedo}
+  TerrainMaterial: {size: 16.6667, sharpness: 0, variation: {tiling: 0, macro: 0}}
+}
+
+island {
+  ground {
+    // The pixel of x, z: its center at (x + 80) / 0.5, (z + 70) / 0.5
+    at { nodes.Center: {x: -80.25, z: -70.25} }
+    uv { nodes.Divide: {a: at, b_value: {136.5, 180.5, 1, 1}} }
+    map {
+      nodes.Image: {texture: island_height_map, coords: uv, address: AddressClamp, linear: true}
+    }
+
+    hi { nodes.Split: {input: map, channel: ChannelR} }
+    lo { nodes.Split: {input: map, channel: ChannelG} }
+    hi_m { nodes.Multiply: {a: hi, b_value: {15.937743, 15.937743, 15.937743, 15.937743}} }
+    lo_m { nodes.Multiply: {a: lo, b_value: {0.0622568, 0.0622568, 0.0622568, 0.0622568}} }
+    sum { nodes.Add: {a: hi_m, b: lo_m} }
+    height { nodes.Add: {a: sum, b_value: {-14, -14, -14, -14}} }
+
+    grass_w { nodes.Split: {input: map, channel: ChannelB} }
+    biome {
+      Biome: {layers: [
+        {material: island_sand_layer},
+        {material: island_grass_layer, weight: grass_w}
+      ]}
+    }
+
+    Terrain: {
+      height: height,
+      biome: biome,
+      tile_size: 16,
+      resolution: 65,
+      levels: 5,
+      extent: 112,
+      min_height: -14,
+      max_height: 3
+    }
+
+    Rgb: {255, 255, 255}
+    PbrMaterial: {metallic: 0, roughness: 0.98}
+  }
+
+  seabed : BunkerMat_sand {
+    Position: {50, -11.55, 50}
+    Box: {940, 0.1, 940}
+    NoShadow
+  }
+
+  // The mirror plane goes through its Position, so that is on the surface
+  sea : BunkerMat_sea {
+    Position: {0, -1.2, 0}
+    Mesh3: {
+      vertices: [
+        {-420, 0, -420}, {520, 0, -420}, {520, 0, 520}, {-420, 0, 520}
+      ],
+      indices: [
+        3, 1, 0, 1, 3, 2
+      ]
+    }
+    PlanarReflection: {distortion: 0.2, double_sided: true}
+    NoShadow
+  }
+}

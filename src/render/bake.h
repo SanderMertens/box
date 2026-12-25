@@ -36,6 +36,8 @@ typedef struct box_bake_change_t {
     ecs_entity_t entity;    /**< The shape */
     int32_t seq;            /**< Order of the record among the changes since the last extract */
     ecs_entity_t scene;     /**< Scene of the old bounds */
+    ecs_entity_t owner;     /**< Sector or portal that owned the shape (box_sector_owner), 0 for
+                             *   the outdoors */
     bool old;               /**< The shape had bounds in a scene before the change */
     bool geometry;          /**< The change can move, add or remove surfaces, not only their look */
     vec3 min;               /**< Minimum corner of the old bounds */
@@ -45,6 +47,7 @@ typedef struct box_bake_change_t {
 /** A region of a scene a static shape covered before or after a change */
 typedef struct box_bake_region_t {
     ecs_entity_t scene;     /**< Scene of the region */
+    ecs_entity_t owner;     /**< Sector or portal that owned the shape, 0 for the outdoors */
     bool geometry;          /**< Surfaces of the region moved, came or went */
     vec3 min;               /**< Minimum corner of the region */
     vec3 max;               /**< Maximum corner of the region */
@@ -116,9 +119,21 @@ typedef struct box_bake_grid_t {
     int32_t size[3];        /**< Probes per axis, 0 for a volume without probes */
 } box_bake_grid_t;
 
-/** The volume of one scene with LightBake */
+/** State of a sector grid besides its volume, see bake_sector.c */
+typedef struct box_bake_sector_t box_bake_sector_t;
+
+/** The volume of one scene with LightBake, or of one sector with LightBake that a mover carries */
 typedef struct box_bake_volume_t {
-    box_probe_scene_t base; /**< The scene of the volume, with LightBake as its entity */
+    box_probe_scene_t base; /**< The scene of the volume, with LightBake as its entity; a sector
+                             *   grid is keyed by its sector, so base.scene is the sector */
+    ecs_entity_t sector;    /**< Entity with the Sector of a sector grid, 0 for a scene */
+    ecs_entity_t sector_scene; /**< Scene of the sector of a sector grid, 0 for a scene */
+    ecs_entity_t mover;     /**< Mover that carries the sector of a sector grid, 0 for none */
+    mat4 frame;             /**< Grid frame to world in this frame: the mover without its scale
+                             *   for a sector grid, whose grid, probes and lights are in it */
+    mat4 rows;              /**< World to grid frame, the inverse of frame */
+    box_bake_sector_t *sector_data; /**< State of a sector grid, NULL for a scene */
+    int32_t captures;       /**< Probe captures the backend reported for the volume */
     uint32_t handle;        /**< Volume handle, 0 while the grid has no probes */
     int32_t probes;         /**< Probes of the grid */
     box_bake_grid_t grid;   /**< The grid the backend has */
@@ -176,6 +191,10 @@ typedef struct box_bake_volume_t {
     box_bake_threshold_t threshold; /**< Thresholds of the LightBake of this frame */
     int32_t switches;       /**< Times the views switched to a pass of a bake or a bake
                              *   converged, which changes the light reflections capture */
+    box_render_place_t place; /**< The sectors the grid of a scene shows in this frame, the place of
+                             *   the outdoors; the others do not sample it */
+    uint32_t place_key;     /**< Key of that place in the last frame */
+    ecs_vec_t place_flags;  /**< bool, its flags, empty when it shows every sector */
 } box_bake_volume_t;
 
 /** Main thread state of the bake extract */
@@ -209,7 +228,7 @@ typedef struct RenderBake {
 /** Component id of RenderBake */
 extern ECS_COMPONENT_DECLARE(RenderBake);
 
-/** Find the volume of a scene.
+/** Find the volume of a scene, never that of one of its sectors.
  *
  * @param b The state
  * @param scene The scene root
@@ -218,6 +237,166 @@ extern ECS_COMPONENT_DECLARE(RenderBake);
 box_bake_volume_t* box_bake_find(
     const box_render_bake_t *b,
     ecs_entity_t scene);
+
+/** Place probes on the lattice (k + 1/2) * spacing over padded bounds, spaced wider above the
+ * probes a volume can have.
+ *
+ * @param min Minimum corner of the bounds
+ * @param max Maximum corner of the bounds
+ * @param spacing Units between probes, no grid when not positive
+ * @param padding Units added on every side of the bounds
+ * @param out Receives the grid
+ * @return Probes of the grid
+ */
+int32_t box_bake_place(
+    const vec3 min,
+    const vec3 max,
+    float spacing,
+    float padding,
+    box_bake_grid_t *out);
+
+/** Take a new grid for a volume when it differs from its grid: resized on its lattice when the
+ * backend has probes of the old one, else sent again; validated either way.
+ *
+ * @param world The world
+ * @param b The state
+ * @param p The packet
+ * @param v The volume
+ * @param grid The new grid
+ * @param probes Probes of the new grid
+ * @param carry Whether the probes the grids share keep their validity, false when the reach of
+ *        a probe changed
+ */
+void box_bake_regrid(
+    const ecs_world_t *world,
+    box_render_bake_t *b,
+    box_render_packet_t *p,
+    box_bake_volume_t *v,
+    const box_bake_grid_t *grid,
+    int32_t probes,
+    bool carry);
+
+/** Write the SH irradiance of the hemisphere ambient of view lights.
+ *
+ * @param l The lights
+ * @param out Receives the coefficients
+ */
+void box_bake_ambient(
+    const box_render_view_lights_t *l,
+    float out[BOX_RENDER_SH_COEFFICIENTS][4]);
+
+/** Get the transform of an entity relative to the mover that carries it, composed from the
+ * local transforms in between, so it does not change while only the mover moves.
+ *
+ * @param world The world
+ * @param e The entity
+ * @param mover The mover, an ancestor of the entity or the entity itself
+ * @param out Receives the transform, times the scale of the mover
+ * @return Whether the mover is the entity or one of its ancestors
+ */
+bool box_bake_relative(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    ecs_entity_t mover,
+    mat4 out);
+
+/** Find the sector grid of a sector.
+ *
+ * @param b The state
+ * @param sector Entity with the Sector
+ * @return The volume, NULL when the sector has none
+ */
+box_bake_volume_t* box_bake_find_sector(
+    const box_render_bake_t *b,
+    ecs_entity_t sector);
+
+/** Keep the sector grid of a LightBake on a Sector for this frame: its settings, the mover, the
+ * frame of the grid, its placement in that frame and its portals.
+ *
+ * @param world The world
+ * @param b The state
+ * @param p The packet
+ * @param scene Scene of the sector
+ * @param sector Entity with the Sector and the LightBake
+ * @param bake The LightBake
+ */
+void box_bake_sector_update(
+    ecs_world_t *world,
+    box_render_bake_t *b,
+    box_render_packet_t *p,
+    ecs_entity_t scene,
+    ecs_entity_t sector,
+    const LightBake *bake);
+
+/** Mark the probes of a sector grid inside its sector as valid.
+ *
+ * @param v The volume, with its grid placed
+ */
+void box_bake_sector_validate(
+    box_bake_volume_t *v);
+
+/** Point the views of the packet at the sector grid of their scene nearest their camera, give the
+ * sector grids of the scenes of the views their lights and collect those cameras in grid frames.
+ *
+ * @param world The world
+ * @param b The state
+ * @param p The packet
+ */
+void box_bake_sector_views(
+    ecs_world_t *world,
+    box_render_bake_t *b,
+    box_render_packet_t *p);
+
+/** Write the frame, sector and portals of a sector grid into a volume description.
+ *
+ * @param v The volume
+ * @param desc The description
+ */
+void box_bake_sector_desc(
+    box_bake_volume_t *v,
+    box_render_volume_desc_t *desc);
+
+/** Send the frame of every sector grid the backend has whose frame changed since it was sent.
+ *
+ * @param b The state
+ * @param p The packet
+ */
+void box_bake_sector_frames(
+    box_render_bake_t *b,
+    box_render_packet_t *p);
+
+/** Queue the probes of a sector grid a change of the lights its mover carries can reach,
+ * compared in the grid frame, so a mover that moves and turns changes none.
+ *
+ * @param v The volume
+ */
+void box_bake_sector_lights(
+    box_bake_volume_t *v);
+
+/** Destroy the light buffers of a sector grid, when its sector lost its LightBake.
+ *
+ * @param v The volume, nothing happens for a scene
+ * @param p The packet, receives the destroys
+ */
+void box_bake_sector_release(
+    box_bake_volume_t *v,
+    box_render_packet_t *p);
+
+/** Free the state of a sector grid; its light buffers go with the backend or were released.
+ *
+ * @param v The volume, nothing happens for a scene
+ */
+void box_bake_sector_fini(
+    box_bake_volume_t *v);
+
+/** Get the index of the sector of a sector grid in the portal index, whose carried batches its
+ * captures draw (box_sector_owner_admits).
+ *
+ * @param v The volume
+ * @return Index of the sector, -1 for a scene or a sector the index does not hold
+ */
+int32_t box_bake_sector_index(
+    const box_bake_volume_t *v);
 
 /** Check whether a probe of a volume is one a static surface can use.
  *
@@ -239,22 +418,6 @@ void box_bake_probe_position(
     const box_bake_volume_t *v,
     uint32_t index,
     vec3 out);
-
-/** Check whether a position lies inside a static shape of a scene that the bake captures.
- *
- * @param world The world
- * @param b The state, owns the scratch of the overlap queries
- * @param cache The mesh cache
- * @param scene The scene
- * @param pos The position
- * @return Whether the position is inside
- */
-bool box_bake_occupied(
-    const ecs_world_t *world,
-    box_render_bake_t *b,
-    const box_mesh_cache_t *cache,
-    ecs_entity_t scene,
-    const vec3 pos);
 
 /** Get how far on any axis a point of a static surface can be from a probe it blends: a spacing
  * inside the grid, where it blends the corners of its cell, and as far past it as negative
@@ -406,6 +569,43 @@ void box_bake_scene_lights(
     ecs_entity_t scene,
     const box_render_view_lights_t *view,
     box_bake_lights_t *out);
+
+/** Take the lights of the sectors a place does not show from the lights of the captures of a
+ * scene (box_bake_scene_lights).
+ *
+ * @param state The state of the light extract
+ * @param p The packet, receives their light buffers
+ * @param scene The scene, 0 for the default scene
+ * @param place The place, whose key is 0 when it shows every sector: the lights stay as they are
+ * @param out The lights, updated
+ */
+void box_bake_place_lights(
+    const void *state,
+    box_render_packet_t *p,
+    ecs_entity_t scene,
+    const box_render_place_t *place,
+    box_bake_lights_t *out);
+
+/** Take the lights of the sectors a place does not show from the lights of the views of a scene,
+ * for a reflection capture. In an apart sector its own directional lights, if any, light the
+ * captures, else those of the scene unless its SectorLight.sun is 0.
+ *
+ * @param world The world
+ * @param state The state of the light extract
+ * @param p The packet, receives their light buffer
+ * @param scene The scene, 0 for the default scene
+ * @param sector Entity of the sector the probe is in, 0 for the outdoors
+ * @param place The place, whose key is 0 when it shows every sector: the lights stay as they are
+ * @param out The lights, updated, their ambient left as it is
+ */
+void box_bake_place_view_lights(
+    const ecs_world_t *world,
+    const void *state,
+    box_render_packet_t *p,
+    ecs_entity_t scene,
+    ecs_entity_t sector,
+    const box_render_place_t *place,
+    box_render_view_lights_t *out);
 
 /** Register the observers of the changes of static shapes that rebake the probes near them.
  *

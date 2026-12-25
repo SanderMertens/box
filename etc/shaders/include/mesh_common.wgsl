@@ -122,6 +122,7 @@
 #ifdef BOX_PLANET_LIGHT
 #include "planet_light.wgsl"
 #endif
+#include "sectors.wgsl"
 #endif
 #include "draw_range.wgsl"
 
@@ -286,10 +287,11 @@ struct VertexOut {
     // BOX_DISTORTION pipelines, the Distortion of the material (vo_distortion).
     @location(8) @interpolate(flat) flat4: vec4u,
 #endif
-    // Low byte: planar reflection slot of the view plus one whose image the instance shows, 0
-    // for none or without BOX_PLANAR (planar_owner). Second byte: the planet light slot of the
-    // instance, 0 for none or without BOX_PLANET_LIGHT. High half: the dither code of the
-    // DrawRange of the instance with draw_range (range_code), 0 without. One varying, as the
+    // Bits 0..1: planar reflection slot of the view plus one whose image the instance shows, 0
+    // for none or without BOX_PLANAR (planar_owner). Bits 2..9: the planet light slot of the
+    // instance, 0 for none or without BOX_PLANET_LIGHT. Bits 10..18: the dither code of the
+    // DrawRange of the instance with draw_range (range_code), 0 without. Bits 19..30: the owner
+    // code of its batch when one sector owns it, 0 otherwise (vertex_owner). One varying, as the
     // fragment stage has no inter stage variable left.
     @location(9) @interpolate(flat) planar: u32,
 };
@@ -322,14 +324,14 @@ fn placed_wind(v: VertexIn, p: Placed) -> Placed {
 // Make the sun of the planet of a fragment light it, with BOX_PLANET_LIGHT.
 fn planet_fragment(f: VertexOut) {
 #ifdef BOX_PLANET_LIGHT
-    fragment_planet = (f.planar >> 8u) & 0xFFu;
+    fragment_planet = (f.planar >> 2u) & 0xFFu;
 #endif
 }
 
 // Discard a fragment the dither of the DrawRange of its instance drops, with draw_range.
 fn range_fragment(f: VertexOut) {
 #ifdef BOX_DRAW_RANGE
-    if (!range_keeps(f.planar >> 16u, f.pos.xy)) {
+    if (!range_keeps((f.planar >> 10u) & 0x1FFu, f.pos.xy)) {
         discard;
     }
 #endif
@@ -418,22 +420,6 @@ fn vo_water_waves(f: VertexOut) -> u32 {
 fn vo_water_spectrum(f: VertexOut) -> bool {
     return (f.fresnel_color.x & 0x80u) != 0u;
 }
-
-// The WaterCaustics of the material of a fragment of a Water pipeline: the offset of its water
-// frame in cells, 1 over its scale, the phase of its animation, its strength and its depth; a
-// strength of 0 for none.
-struct WaterCausticsOut {
-    offset: vec2f,
-    frequency: f32,
-    phase: f32,
-    strength: f32,
-    depth: f32,
-};
-
-fn vo_water_caustics(f: VertexOut) -> WaterCausticsOut {
-    let sd = unpack2x16float(f.fresnel_color.y);
-    return WaterCausticsOut(f.fresnel.xy, f.fresnel.z, f.fresnel.w, sd.x, sd.y);
-}
 #endif
 
 #ifdef BOX_DISTORTION
@@ -476,6 +462,24 @@ fn vo_scalars(f: VertexOut) -> vec4f {
 // textures, as back faces do: the shapes without textures of the rig of a Skin
 // (vertex_skin_shade).
 const MAPPED_PLAIN: f32 = -1.0;
+
+// The texture coordinates of a fragment: its position on the target over the size of the view
+// for MappingScreen, the projection of a mapped material, else its interpolated UVs.
+fn vo_uv(f: VertexOut) -> vec2f {
+    var uv = f.uv.xy;
+    if (vo_scalars(f).w == MAPPED_SCREEN) {
+        uv = f.pos.xy * view.viewport.zw;
+    } else if (vo_scalars(f).w != 0.0) {
+        uv = mapping_uv(f.object, f.object_normal.xyz, f.uv.xy);
+    }
+    return uv;
+}
+
+// A MappingScreen fragment of a view that renders into the texture of a Surface: it shows its
+// material without its textures.
+fn vo_screen_fill(f: VertexOut) -> bool {
+    return vo_scalars(f).w == MAPPED_SCREEN && view.reflection.w != 0u;
+}
 
 // Whether a fragment shows the textures of its material.
 fn vo_textured(f: VertexOut) -> bool {
@@ -528,6 +532,10 @@ struct VertexShading {
     rotation: vec4f,
 };
 
+// The mapped scalar of a MappingScreen material: not 0, so the UVs are not the mesh's, and not
+// above 1, so there is no triplanar blend.
+const MAPPED_SCREEN: f32 = 0.5;
+
 fn vertex_base(v: VertexIn, shading: MeshShading, material: Material) -> VertexShading {
     var o: VertexShading;
     let tint = select(mesh_shading_tint(shading), vec4f(0.0, 0.0, 0.0, 1.0),
@@ -535,7 +543,7 @@ fn vertex_base(v: VertexIn, shading: MeshShading, material: Material) -> VertexS
     o.color = vec4f(material_color(material, tint), shading.alpha);
     o.material = vec2f(material.metallic, material.roughness);
     o.uv = v.uv * material.uv.xy + material.uv.zw;
-    o.mapped = 0.0;
+    o.mapped = select(0.0, MAPPED_SCREEN, material_screen(material));
     o.object = vec4f(0.0, 0.0, 0.0, 1.0);
     o.object_normal = vec3f(0.0);
     o.rotation = vec4f(0.0, 0.0, 0.0, 1.0);
@@ -827,6 +835,13 @@ fn vertex_out(p: Placed, material: Material, frame: ModelFrame, s: VertexShading
 #endif
 
 #ifdef BOX_DEPTH_PASS
+// Depth prepass of a view through a warp, of what draws without a fragment stage in any other.
+@fragment fn fs_cut(@builtin(position) pos: vec4f) {
+    if (view_cut(pos)) {
+        discard;
+    }
+}
+
 // range: the dither code of the DrawRange of the instance with draw_range, 0 without.
 struct DepthOut {
     @builtin(position) @invariant pos: vec4f,
@@ -925,7 +940,16 @@ fn planar_owner(slot: u32) -> u32 {
 #ifndef BOX_DEPTH_ONLY
 // Pass the dither code of the DrawRange of an instance with draw_range.
 fn vertex_range_out(o: ptr<function, VertexOut>, v: VertexIn) {
-    (*o).planar |= vertex_range(v.slot) << 16u;
+    (*o).planar |= vertex_range(v.slot) << 10u;
+}
+
+// Pass the owner code of the batch of an instance when one sector owns it (1 < code < 4096), which
+// shades its fragments wherever another sector shares its position (sector_fragment); 0 for the
+// outdoors, a portal or no owner, whose fragments take their sector by position.
+fn vertex_owner_out(o: ptr<function, VertexOut>, v: VertexIn) {
+    if (v.draw.z > 1u && v.draw.z < 4096u) {
+        (*o).planar |= v.draw.z << 19u;
+    }
 }
 #endif
 
@@ -951,7 +975,7 @@ fn mesh_vertex(v: VertexIn) -> VertexOut {
     o.planar = planar_owner(slot_of(v.slot));
 #endif
 #ifdef BOX_PLANET_LIGHT
-    o.planar |= shading_planet(shading) << 8u;
+    o.planar |= shading_planet(shading) << 2u;
 #endif
 #ifdef BOX_CUTOUT
 #ifdef BOX_PARALLAX
@@ -961,6 +985,7 @@ fn mesh_vertex(v: VertexIn) -> VertexOut {
 #endif
 #endif
     vertex_range_out(&o, v);
+    vertex_owner_out(&o, v);
     return o;
 }
 
@@ -1139,7 +1164,7 @@ fn clip_vertex(v: VertexIn) -> ClipOut {
 
 @fragment fn fs_clip(f: ClipOut) {
     range_discard(f.range, f.pos);
-    if (cut_discard(f.cut, cut_world(f.world, view.origin))) {
+    if (view_cut(f.pos) || cut_discard(f.cut, cut_world(f.world, view.origin))) {
         discard;
     }
 }
@@ -1188,20 +1213,57 @@ struct DrawKind {
 @group(1) @binding(11) var<uniform> kind: DrawKind;
 
 // The light scattered toward the camera (rgb) and the transmittance (a) of the aerial
-// perspective of the view between a fragment and the camera, none without it.
+// perspective of the view between a fragment and the camera, none without it or inside a sector
+// that keeps it out (sector_aerial), which also keeps the height fog out.
 fn aerial_medium(pos: vec4f, world: vec3f) -> vec4f {
 #ifdef BOX_AERIAL
-    if (view.aerial.w > 0.0) {
+    if (view.aerial.w > 0.0 && sector_aerial()) {
         return aerial_sample(pos, world);
     }
 #endif
     return vec4f(0.0, 0.0, 0.0, 1.0);
 }
 
+// Color of a fragment seen through the fog of the sectors between it and the eye (sector_fog),
+// shaped for the blend equation as fogged.
+fn sector_fogged(color: vec3f, alpha: f32, world: vec3f) -> vec3f {
+    if (fragment_sector < 0) {
+        return color;
+    }
+
+    let fog = sector_fog(world);
+    switch kind.blend_mode {
+        case 0u, 1u: {
+            return color * fog.w + fog.rgb;
+        }
+        case 2u: {
+            return color * fog.w + fog.rgb * alpha;
+        }
+        case 4u, 7u: {
+            return color;
+        }
+        default: {
+            return color * fog.w;
+        }
+    }
+}
+
+// Whether the height fog of the view reaches the fragment: that of the outdoors as the aerial
+// perspective, the body of the Water the eye is in, which a room may hold, everywhere.
+fn height_fog_reaches() -> bool {
+    let mode = view.height_fog.mode;
+    return sector_aerial() || (mode.y != 0u && mode.z == 0u);
+}
+
 // The aerial perspective and the height fog in front of it between a fragment and the camera,
 // as aerial_medium; opaque for a fragment of the opaque image (height_fog_medium).
 fn surface_medium(pos: vec4f, world: vec3f, opaque: bool) -> vec4f {
-    return height_fog_medium(aerial_medium(pos, world), pos, world, opaque);
+    let m = aerial_medium(pos, world);
+    if (!height_fog_reaches()) {
+        return m;
+    }
+
+    return height_fog_medium(m, pos, world, opaque);
 }
 
 // Color of a fragment seen through the aerial perspective, the fog volumes and the height fog
@@ -1223,7 +1285,9 @@ fn fogged(color: vec3f, alpha: f32, pos: vec4f, world: vec3f) -> vec3f {
         m = vec4f(m.rgb * fog.a + fog.rgb, m.a * fog.a);
     }
 
-    m = height_fog_medium(m, pos, world, opaque);
+    if (height_fog_reaches()) {
+        m = height_fog_medium(m, pos, world, opaque);
+    }
     switch mode {
         case 0u, 1u: {
             return color * m.a + m.rgb;
@@ -1285,7 +1349,7 @@ fn depth_cutout(f: CutoutOut) {
     let albedo = mapping_alpha(albedo_map, material_sampler, f.uv, cutout_scalars(f).w, f.object,
         f.object_normal);
 #endif
-    if (cut_out_depth(f, f.alpha * albedo)) {
+    if (view_cut(f.pos) || cut_out_depth(f, f.alpha * albedo)) {
         discard;
     }
 }
@@ -1313,6 +1377,9 @@ fn depth_cutout(f: CutoutOut) {
 // discards what the dither of a DrawRange drops.
 @fragment fn fs_depth(f: DepthOut) {
     range_discard(f.range, f.pos);
+    if (view_cut(f.pos)) {
+        discard;
+    }
 }
 
 // Overdraw heat map of a view (box_gpu_debug_overdraw_record): the prepass again, adding one to

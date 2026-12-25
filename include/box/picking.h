@@ -115,6 +115,17 @@ ECS_STRUCT(Cursor, {
     PointerCursor shape; /**< Shape over the element, CursorDefault by default */
 });
 
+/** Limits how far from the camera an element and everything under it can be picked, such as a
+ * console screen in the 3D scene that is used within arm's reach: PickRange: {distance: 3}.
+ *
+ * A hit further along the ray than distance is no hit, so the ray goes on to what is behind it
+ * and the element gets no events from there. The nearest PickRange on the path from the hit up
+ * to the root counts; 0 or less sets no limit.
+ */
+ECS_STRUCT(PickRange, {
+    float distance;       /**< Greatest distance of a hit from the near plane of the camera */
+});
+
 /** What the cursor picked, a singleton written by the engine and read only for applications */
 ECS_STRUCT(PickStatus, {
     ecs_entity_t target;  /**< Entity the pointer events go to, 0 for box.input.screen */
@@ -209,7 +220,9 @@ bool box_view_cursor_ray(
     vec3 dir);
 
 /** Find what a ray hits in a scene as picking finds it: shapes by their triangles, UI elements
- * by their area, disabled entities and the subtree of ignore passed through.
+ * by their area, disabled entities and the subtree of ignore passed through. In a scene with
+ * sectors the ray starts in the sector ignore carries (InSector), else in the one that holds it,
+ * and hits only what the sectors it passes portals into own.
  *
  * @param world The world
  * @param scene The scene, 0 for the default scene

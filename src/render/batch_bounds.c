@@ -728,6 +728,28 @@ bool box_draws_layer(
     return sqrtf(dist2) + l->ground <= inner + pad && inner <= l->top + pad;
 }
 
+float box_draws_far_depth(
+    const box_render_draws_t *d,
+    const box_draw_batch_t *b,
+    const box_render_view_t *v,
+    const box_render_transform_t *t)
+{
+    const vec4 *m = v->view_matrix;
+    float center[3], extent[3];
+    float result = m[3][2];
+    int32_t r;
+    box_draws_place_box(t, d->origin, b->local, &b->local[3], center, extent);
+    for (r = 0; r < 3; r ++) {
+        result += m[r][2] * center[r] - fabsf(m[r][2]) * extent[r];
+    }
+
+    if (b->key.back_face != BackFaceCull && v->camera_transform[3][1] < center[1] + extent[1]) {
+        result = b->key.owner ? 0.0f : v->window_depth;
+    }
+
+    return result;
+}
+
 bool box_draws_screen_bounds(
     const box_render_draws_t *d,
     const box_draw_batch_t *b,

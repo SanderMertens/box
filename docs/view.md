@@ -1,8 +1,9 @@
 # View
 
 `box.view` (`BoxView`, `include/box/view.h`) holds the components that say what a frame draws:
-`View` (a camera, its settings and post effects) and `Scene` (a scene root and the shader features
-it enables). Rendering itself lives in `box.render`.
+`View` (a camera, its settings and post effects), `Scene` (a scene root and the shader features
+it enables) and `Sector` (a part of a scene, `include/box/scene.h`, [sectors.md](sectors.md)).
+Rendering itself lives in `box.render`.
 
 ## View
 
@@ -94,6 +95,9 @@ Enum constants are written in full in scripts (`WireframeOverlay`, not `Overlay`
 (scenes nest), else the default scene, configured via the singleton (`$ { Scene: {...} }`). A view
 renders only its camera's scene, lit by that scene's lights.
 
+A part of a scene that owns what stands in it, such as a room seen through a door, is a `Sector`
+([sectors.md](sectors.md)), not a nested `Scene`: it is drawn with the scene around it.
+
 All fields are false by default (smallest shaders); a shape needing a disabled feature draws as if it
 did not have it. The lighting features apply to every mesh shader of the scene: `baked, reflections,
 punctual_shadows, cookies, environment, aerial_perspective, planet_light`.
@@ -118,6 +122,45 @@ shaders {
 Gotcha: a 3D feature that "does nothing" (alpha cutout, transparency, reflections) is usually a
 missing `MeshShader` or `Scene` flag, or the view flag (`lighting.baked`, `lighting.reflections`) is
 off.
+
+## Layers
+
+A layered world (near 1:1, a scaled layer of planets and orbits, a sky) is a `Scene` per layer, each
+drawn by its own view. `LayerFollow {source, scale}` places an entity at its source divided by the
+scale every frame, after the world transforms, so in the same frame as the source:
+
+- The camera of a far layer follows the near camera: same rotation, fov and aspect ratio, its own
+  near and far planes.
+- A proxy in a far layer (a ship seen from far away) follows the entity of the near layer and also
+  shrinks by the scale, so it can be the same shapes. Its descendants follow in the same frame.
+- A follower gets `ManualTransform`, `DynamicTransform` and a `WorldTransform` (zero until its
+  source is found). A source of 0 or not alive, or a scale of 0 or less, leaves it where it is.
+
+Views draw by ascending order and clear their own depth. So: far layers get lower orders, nearer
+views have `clear.enabled: false` and no sky (`lighting.atmosphere` and the environment background
+off), and draw over. A `DrawRange` hands a shape over between layers: `far_: D` on the shape of
+the near layer, `near_: D / scale` on its proxy. Both scenes need a `MeshShader` with `draw_range`
+(the implicit shader of a scene has none, so without it the near shape never stops drawing).
+Lights do not cross layers: give each scene its own sun.
+
+```flecs
+using box.camera
+using box.view
+using box.render
+using box.material
+
+near_shader { MeshShader: {surfaces: true, draw_range: true} }
+scaled {
+  Scene: {}
+  shader { MeshShader: {surfaces: true, draw_range: true} }
+  camera { Camera: {near_: 0.001, far_: 10000}, LayerFollow: {source: player.camera, scale: 6000} }
+  freighter_proxy {
+    LayerFollow: {source: freighter, scale: 6000}
+    DrawRange: {near_: 0.5}         // the freighter itself has DrawRange: {far_: 3000}
+  }
+}
+scaled_view { View: {camera: scaled.camera, order: -1, clear: {enabled: true}} }
+```
 
 ## C API
 

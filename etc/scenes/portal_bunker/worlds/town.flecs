@@ -1,0 +1,86 @@
+using box.transform
+using box.view
+using box.portal
+using box.geometry
+using box.material
+using box.streaming
+using box.light
+using box.atmosphere
+
+// A town behind the bunker's gate (bunker/bunker.flecs): a world apart (SectorApart) that
+// shares its position with the island. Nothing leads into it but the gate: the point lookup never
+// finds it, so a walker on the island where it stands stays on the island, and one in it stays in
+// it wherever it walks. It has a sun and a sky of its own (town_sun, town_sky), a late afternoon that
+// stands still whatever the island's hour; what it owns casts shadows on it and none on the island.
+// Its streets are the town scene's (town/town.flecs, assets.Town),
+// streamed from worlds/town_content.flecs, so it loads only once dialed, built on a
+// thread (docs/streaming.md).
+//
+// Positions are in the sector's own frame: its floor 1 m under the island's sea level, the
+// meadow's top at y 0.94 and the town's streets at y 1.04. The warp end stands south of the town
+// on the meadow, in a frame closed at its back, 1.15 over the meadow as the gate over the
+// corridor's floor. It is dormant (docs/portal.md "Warps") until the gate links to it; a walker
+// comes out facing the town, to the north.
+template TownWorld {
+  Sector
+  AreaVolume: {shape: [{-60, -60}, {60, -60}, {60, 60}, {-60, 60}], height: 60}
+  SectorLight: {sun: 1}
+  SectorApart
+  StreamingSource: {
+    file: "etc/scenes/portal_bunker/worlds/town_content.flecs",
+    context: "etc/scenes/town/town.flecs", unload_after: 10
+  }
+
+  // The sun stands 24 degrees up in the southwest, over the shoulder of a walker who comes out of
+  // the warp facing the town
+  town_sun {
+    Rotation: {0.42, 2.45, 0}
+    DirectionalLight: {intensity: 9.4}
+    Rgb: {255, 226, 190}
+  }
+
+  town_sky {
+    Atmosphere: {
+      sun: town_sun,
+      units_per_km: 220,
+      ground_altitude: 0.2,
+      medium: {mie: {scale_height: 1.2, anisotropy: 0.8, scattering_scale: 1, tint: {255, 236, 214}}},
+      sun_disk_intensity: 8,
+      sun_radius: 1.1
+    }
+  }
+
+  town_cloud { CloudLayer: {texture: sky_cloud_h, size: 6500, altitude: 1500, threshold: 0.68, softness: 0.14, density: 0.6, velocity: {4, 2}} }
+
+  // The view's own settings (portal_bunker.flecs) with the light of this sky
+  LightSettings: {
+    enabled: true, baked: true, reflections: true, depth_prepass: true, atmosphere: true,
+    fog_volumes: true, fog_distance: 100, environment: {source: town_sky, intensity: 1}
+  }
+
+  // The meadow around the town, out to the sector's outline
+  meadow {
+    Position: {0, 0.74, 0}
+    Box: {120, 0.4, 120}
+    Rgb: {118, 146, 92}
+  }
+
+  warp {
+    Position: {0, 2.09, 24}
+    Portal
+    AreaRect: {size: {2.2, 2.2}, normal: {0, 0, 1}}
+    PortalSides: {front: this, back: this}
+
+    warp_screen {
+      Position: {0, 0, 0.2}                    // Faces the town
+      Rotation: {0, 3.14159265, 0}
+      NGon: {sides: 48, radius: 1.1}
+      Rgb: {0, 0, 0}
+      box.spatial.Ignore                       // A picture: no walker bumps into it
+    }
+  }
+
+  GateFrame warp_frame(cap: true) {
+    Position: {0, 2.09, 24}
+  }
+}

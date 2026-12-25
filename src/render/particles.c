@@ -10,6 +10,7 @@
 
 #include "render.h"
 #include "particle_pools.h"
+#include "../portal/portal.h"
 #include "../particle/curves.h"
 #include "../particle/timeline.h"
 #include "../texture/texture.h"
@@ -395,10 +396,12 @@ static void box_particles_block(
     box_render_particle_block_t *out)
 {
     float spread = glm_clamp(emitter->spread, 0.0f, 180.0f);
+    mat4 identity = GLM_MAT4_IDENTITY_INIT;
     mat4 model;
     ecs_os_memset_t(out, 0, box_render_particle_block_t);
     box_transform_mat4(transform, origin, model);
     ecs_os_memcpy_t(out->model, model, mat4);
+    ecs_os_memcpy_t(out->place, identity, mat4);
 
     glm_vec3_copy(ECS_CONST_CAST(float*, emitter->direction), out->direction);
     if (glm_vec3_norm2(out->direction) > 0) {
@@ -486,7 +489,7 @@ static void box_particles_block_shift(
     box_render_particle_block_t *out)
 {
     vec3 shift = { 0, 0, 0 };
-    if (!pool->local) {
+    if (pool->space == BOX_RENDER_PARTICLE_WORLD) {
         box_dvec3_rel(pool->origin, origin, shift);
     }
 
@@ -720,6 +723,8 @@ static box_render_particle_pool_t* box_particles_packet_pool(
  * @param pool The pool, with a range of the arena
  * @param e The emitter
  * @param emitter The emitter values
+ * @param space Space its particles spawn in (box_render_particles_space)
+ * @param mover Mover a BOX_RENDER_PARTICLE_MOVER pool rides
  * @param scene Its scene
  * @param state Its playback state
  * @param reset Whether its playback is reset in this frame
@@ -732,6 +737,8 @@ static void box_particles_pool_playback(
     box_particle_pool_t *pool,
     ecs_entity_t e,
     const ParticleEmitter *emitter,
+    box_render_particle_space_t space,
+    ecs_entity_t mover,
     ecs_entity_t scene,
     PlaybackState state,
     bool reset,
@@ -748,10 +755,9 @@ static void box_particles_pool_playback(
         pool->faded = 0;
     }
 
-    if (pool->local != emitter->local) {
+    if (box_render_particles_respace(&pool->space, &pool->mover, space, mover)) {
         box_particles_empty(pool);
         pool->fresh = true;
-        pool->local = emitter->local;
     }
 
     pool->seen = true;
@@ -846,6 +852,8 @@ static void box_particles_emitter(
     uint64_t faded = UINT64_MAX;
     bool moves;
     vec3 velocity;
+    ecs_entity_t mover;
+    box_render_particle_space_t space = box_render_particles_space(world, e, emitter, &mover);
     if (pool) {
         box_particles_clocks(pool, timeline, lights->light);
     }
@@ -869,7 +877,8 @@ static void box_particles_emitter(
         goto done;
     }
 
-    box_particles_pool_playback(world, s, p, pool, e, emitter, scene, state, reset, delta_us);
+    box_particles_pool_playback(world, s, p, pool, e, emitter, space, mover, scene, state, reset,
+        delta_us);
     box_particles_velocity(pool, transform, f->delta, velocity);
     age_us = reset || state == ParticlePaused ? 0 : delta_us;
     pool->clock += age_us;
@@ -904,6 +913,11 @@ static void box_particles_emitter(
     ecs_os_memset_t(entry, 0, box_render_particle_pool_t);
     entry->entity = e;
     entry->scene = scene;
+    const box_portal_index_t *index = box_portal_index(world);
+    if (index) {
+        entry->sector = box_sector_owner_code(index->sector, box_sector_owner(world, e));
+    }
+
     entry->buffer = BOX_RENDER_BUFFER_PARTICLE_FIRST;
     entry->offset = pool->base * BOX_RENDER_PARTICLE_SIZE;
     entry->capacity = box_particles_range_slots(pool);
@@ -918,10 +932,8 @@ static void box_particles_emitter(
     vec3 drift;
     glm_vec3_scale(forces.drift, scale, drift);
     glm_vec3_sub(velocity, drift, velocity);
-    glm_vec3_scale(velocity, emitter->inherit_velocity, velocity);
-    if (emitter->local) {
-        glm_vec3_zero(velocity);
-    }
+    glm_vec3_scale(velocity,
+        space == BOX_RENDER_PARTICLE_WORLD ? emitter->inherit_velocity : 0.0f, velocity);
 
     vec3 acceleration;
     glm_vec3_scale(ECS_CONST_CAST(float*, emitter->acceleration), scale, acceleration);
@@ -943,7 +955,7 @@ static void box_particles_emitter(
     }
 
     box_particles_block_look(look, pool, scale, &entry->block);
-    entry->block.local = emitter->local ? 1u : 0u;
+    box_render_particles_ride(world, space, mover, transform, origin, &entry->block);
     box_render_particles_sampled(world, collision, emitter, entry);
     entry->curves = pool->curved && (box_particle_rows_used(&pool->curves.head) ||
         box_particle_rows_used(&pool->motion.head))
@@ -1020,6 +1032,7 @@ static bool box_particles_linger(
     }
 
     box_render_packet_reserve(p, 0, &slots);
+    box_render_particles_carry(world, pool->space, pool->mover, f->origin, &pool->entry.block);
     box_render_particle_pool_t *entry = box_particles_packet_pool(p);
     *entry = pool->entry;
     box_particles_block_shift(pool, f->origin, &entry->block);

@@ -16,6 +16,7 @@
 #include "draw_material.h"
 #include "draw_order.h"
 #include "draw_text.h"
+#include "../portal/portal.h"
 #include "transitions.h"
 #include "packet_material.h"
 
@@ -43,6 +44,7 @@ static void box_text_slots_ctor(
     for (i = 0; i < count; i ++) {
         ecs_vec_init_t(NULL, &values[i].slots, box_draw_glyph_slot_t, 0);
         values[i].rank = 0;
+        values[i].plane = 0;
     }
 }
 
@@ -103,6 +105,7 @@ static void box_text_slots_copy(
     for (i = 0; i < count; i ++) {
         ecs_vec_clear(&values[i].slots);
         values[i].rank = 0;
+        values[i].plane = 0;
     }
 }
 
@@ -174,6 +177,7 @@ static void box_draws_text_key(
     key->blend = box_draws_blend(ecs_get(world, e, BlendMode), fading ? 0.0f : alpha, false);
     key->back_face = back_face ? (uint8_t)*back_face : (uint8_t)BackFaceCull;
     key->wrap = WrapClamp;
+    key->owner = box_sector_owner(world, e);
     key->dynamic_transform = box_transform_dynamic(world, ecs_get_table(world, e)) ||
         ecs_has_id(world, e, TransitionTransform);
     key->dynamic_material = ecs_has_id(world, e, DynamicMaterial) ||
@@ -469,6 +473,7 @@ void box_draws_text_update(
 
     material.clip = count ? box_draws_clip_of(world, d, e) : 0;
     material.rank = ts ? ts->rank : 0;
+    material.plane = ts ? ts->plane : 0;
     box_draws_text_write(d, ts, glyphs, count, transform, &material, spans, length, kinds);
 }
 
@@ -513,6 +518,7 @@ static void box_draws_text_fill(
                 it->world, it->entities[i], g, count, &tint, &material, &length);
             material.clip = box_draws_clip_of(it->world, d, it->entities[i]);
             material.rank = ts->rank;
+            material.plane = ts->plane;
         }
 
         box_draws_text_write(d, ts, g, count, t, &material, spans, length, 0);

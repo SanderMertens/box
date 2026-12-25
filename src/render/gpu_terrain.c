@@ -18,8 +18,10 @@
 #include "packet_terrain.h"
 #include "packet_texture_graph.h"
 #include "gpu_cull.h"
+#include "portal_marks.h"
 #include "gpu_draw.h"
 #include "preprocess.h"
+#include "../portal/portal.h"
 #include "../terrain/terrain.h"
 #include "gpu_forward.h"
 #include "gpu_material.h"
@@ -882,6 +884,14 @@ WGPUBindGroup box_gpu_terrain_sample_group(
 /** Tiles baked per packet at most; new tiles first, the others again for a changed material
  * or sun */
 #define BOX_GPU_TERRAIN_BAKE_TILES (64)
+
+/** Tiles baked again per packet at most for a sun that turned, those it turned most from first,
+ * so a sun that moves every frame keeps the bakes up to date a few tiles at a time */
+#define BOX_GPU_TERRAIN_BAKE_REFRESH (8)
+
+/** How far the sun turns from the direction a tile was baked with before it bakes again: one
+ * minus the cosine of 1 degree */
+#define BOX_GPU_TERRAIN_BAKE_SUN_TURN (1.523e-4f)
 #define BOX_GPU_TERRAIN_LIGHT (1u)
 #define BOX_GPU_TERRAIN_SHARES (2u)
 #define BOX_GPU_TERRAIN_PATCHES (4u)
@@ -1174,9 +1184,80 @@ done:
     return;
 }
 
+/** Get how far the sun turned between two keys of box_gpu_terrain_bake_sun.
+ *
+ * @param a The first key
+ * @param b The second key
+ * @return One minus the cosine of the angle between their directions, 2 when only one has a sun
+ */
+static float box_gpu_terrain_bake_turn(
+    uint32_t a,
+    uint32_t b)
+{
+    float result = a == b ? 0.0f : 2.0f;
+    vec3 da, db;
+    int32_t k;
+    if (a == b || !a || !b) {
+        goto done;
+    }
+
+    for (k = 2; k >= 0; k --) {
+        da[k] = (float)(a & 1023u) / 1023.0f * 2.0f - 1.0f;
+        db[k] = (float)(b & 1023u) / 1023.0f * 2.0f - 1.0f;
+        a >>= 10;
+        b >>= 10;
+    }
+
+    glm_vec3_normalize(da);
+    glm_vec3_normalize(db);
+    result = 1.0f - glm_vec3_dot(da, db);
+done:
+    return result;
+}
+
+/** The bakes of a packet that only the sun outdated, those it turned most from first */
+typedef struct box_gpu_terrain_bake_refresh_t {
+    box_gpu_terrain_bake_draw_t draws[BOX_GPU_TERRAIN_BAKE_REFRESH]; /**< The bakes */
+    float turns[BOX_GPU_TERRAIN_BAKE_REFRESH]; /**< How far the sun turned since each */
+    int32_t count;              /**< Bakes held */
+} box_gpu_terrain_bake_refresh_t;
+
+/** Add a bake to those only the sun outdated, in place of the one it turned least from when
+ * they are full.
+ *
+ * @param r The bakes
+ * @param draw The bake
+ * @param turn How far the sun turned since it
+ */
+static void box_gpu_terrain_bake_refresh_add(
+    box_gpu_terrain_bake_refresh_t *r,
+    const box_gpu_terrain_bake_draw_t *draw,
+    float turn)
+{
+    int32_t i = r->count;
+    if (i == BOX_GPU_TERRAIN_BAKE_REFRESH) {
+        i --;
+        if (turn <= r->turns[i]) {
+            goto done;
+        }
+    } else {
+        r->count ++;
+    }
+
+    for (; i > 0 && r->turns[i - 1] < turn; i --) {
+        r->draws[i] = r->draws[i - 1];
+        r->turns[i] = r->turns[i - 1];
+    }
+
+    r->draws[i] = *draw;
+    r->turns[i] = turn;
+done:
+    return;
+}
+
 /** Collect the bakes of a packet in the scene of a view whose tile changed since it was baked,
- * up to BOX_GPU_TERRAIN_BAKE_TILES: first the new tiles, then those whose material or sun
- * changed, each in packet order. A new tile beyond them clears its cell.
+ * up to BOX_GPU_TERRAIN_BAKE_TILES: first the new tiles, then those whose material changed, each
+ * in packet order, then at most BOX_GPU_TERRAIN_BAKE_REFRESH of those only the sun outdated.
  *
  * One walk fills the new tiles from the front and the others from the back, where a new tile
  * takes the place of the last other one when they meet. The mesh and the material of a bake are
@@ -1199,6 +1280,8 @@ static int32_t box_gpu_terrain_bake_collect(
     int32_t count = ecs_vec_count(&packet->terrain_bakes), i, fresh = 0, stale = 0;
     const int32_t tiles = BOX_GPU_TERRAIN_BAKE_TILES;
     uint32_t sun = box_gpu_terrain_bake_sun(v), handle = 0;
+    bool outdoors = box_render_portal_outdoors(v);
+    box_gpu_terrain_bake_refresh_t refresh = {0};
     int32_t batch = -1;
     box_gpu_mesh_t *m = NULL;
     WGPUBindGroup material = NULL;
@@ -1208,7 +1291,7 @@ static int32_t box_gpu_terrain_bake_collect(
         const box_render_terrain_bake_t *k = &bakes[i];
         const box_render_batch_t *b = ecs_vec_get_t(&packet->batches, box_render_batch_t,
             k->batch);
-        if (b->scene != v->scene) {
+        if (b->scene != v->scene || (!outdoors && b->sector == BOX_SECTOR_OWNER_OUTDOORS)) {
             continue;
         }
 
@@ -1264,6 +1347,12 @@ static int32_t box_gpu_terrain_bake_collect(
         }
 
         const box_gpu_terrain_bake_key_t *old = &m->terrain->bake_keys[k->slot];
+        bool height = old->serials[0] != key.serials[0] || old->serials[1] != key.serials[1];
+        float turn = box_gpu_terrain_bake_turn(old->sun, sun);
+        if (old->baked && !height && turn <= BOX_GPU_TERRAIN_BAKE_SUN_TURN) {
+            key.sun = old->sun;
+        }
+
         if (!key.serials[0] || !key.serials[1] || !key.serials[2] || !key.serials[3] ||
             !material || !ecs_os_memcmp(old, &key, ECS_SIZEOF(key)))
         {
@@ -1271,19 +1360,24 @@ static int32_t box_gpu_terrain_bake_collect(
         }
 
         uint32_t layers = fields & ~old->baked;
-        bool height = old->serials[0] != key.serials[0] || old->serials[1] != key.serials[1];
         bool control_changed = old->serials[2] != key.serials[2] ||
             old->serials[3] != key.serials[3];
-        if (height || old->sun != sun) {
-            layers |= BOX_GPU_TERRAIN_LIGHT;
-        }
-
         if (height) {
-            layers |= fields & BOX_GPU_TERRAIN_PATCHES;
+            layers |= BOX_GPU_TERRAIN_LIGHT | (fields & BOX_GPU_TERRAIN_PATCHES);
         }
 
         if (control_changed || old->shares != shares) {
             layers |= fields & BOX_GPU_TERRAIN_SHARES;
+        }
+
+        if (old->sun != key.sun) {
+            if (!layers) {
+                box_gpu_terrain_bake_refresh_add(&refresh, &(box_gpu_terrain_bake_draw_t){
+                    .bake = k, .mesh = m, .key = key, .layers = BOX_GPU_TERRAIN_LIGHT }, turn);
+                continue;
+            }
+
+            layers |= BOX_GPU_TERRAIN_LIGHT;
         }
 
         if (!layers) {
@@ -1327,7 +1421,12 @@ static int32_t box_gpu_terrain_bake_collect(
         list[fresh + i] = list[tiles - stale + i];
     }
 
-    return (fresh + stale) * 2;
+    count = fresh + stale;
+    for (i = 0; i < refresh.count && count < tiles; i ++) {
+        list[count ++] = refresh.draws[i];
+    }
+
+    return count * 2;
 }
 
 /** Make the scratch image hold the cells of a number of bakes of meshes with bakes of some
@@ -1671,6 +1770,7 @@ void box_gpu_terrain_bake(
             (uint32_t)slot * BOX_GPU_VIEW_STRIDE, list, params, start, end);
     }
 
+    gpu->pending.terrain_bakes += draws / 2;
 done:
     ecs_os_free(bases);
     ecs_os_free(params);

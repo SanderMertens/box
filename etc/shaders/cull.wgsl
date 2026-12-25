@@ -31,7 +31,8 @@ struct Frustum {
     clip_w: vec4f,
     size: vec4f,
     // x: first word of the counters of its view in args (drawn, frustum culled, range culled),
-    // y: its flags, z: first word of its receiver mask in receivers plus one, 0 for none.
+    // y: its flags, z: first word of its receiver mask in receivers plus one, 0 for none, w: the
+    // first vec4 of its portal visibility block in portals, 0 for none.
     flags: vec4u,
     // World position of the light of a shadow tile, w 1, w 0 for a frustum without a light.
     light: vec4f,
@@ -59,9 +60,10 @@ struct Job {
     // at most, which the world box of each instance grows by; 0 for the other batches. The level
     // jobs of cull_lod use it otherwise.
     reach: u32,
-    // DrawRange near, far and fade of the batch, 0 for none (draw_range.wgsl); w: the levels a
-    // job of cull_lod adds to the level of an instance, without a crossfade, 1 for the casters
-    // of a shadow, whose texels do not resolve the finer level.
+    // DrawRange near, far and fade of the batch, 0 for none (draw_range.wgsl); w the owner code
+    // of its instances (box_portal_owner_code), 0 for instances every portal block sees. In a
+    // job of cull_lod w is the levels it adds to the level of an instance, without a crossfade,
+    // 1 for the casters of a shadow, whose texels do not resolve the finer level.
     range: vec4f,
     // 1 for a batch whose bounds hold the local bounds of the parametric surfaces of its
     // instances: an instance with a surface is tested with its own bounds (p[22] and p[23] of
@@ -75,15 +77,18 @@ struct Job {
 };
 
 // Words of the arguments of a draw: its indexed indirect draw arguments, the instance count the
-// second and baseVertex the fourth, then the surface asset base of its mesh.
-const ARGS: u32 = 6u;
+// second and baseVertex the fourth, then the surface asset base of its mesh and the owner code
+// of its batch (BOX_GPU_DRAW_ARGS).
+const ARGS: u32 = 7u;
 
 // A visible entry of a draw, the vertex stream of its instances: the slot of an instance with the
-// surface asset base and baseVertex of the mesh of the draw (box_gpu_visible_t).
+// surface asset base and baseVertex of the mesh of the draw and the owner code of its batch
+// (box_gpu_visible_t).
 struct Visible {
     slot: u32,
     asset_base: u32,
     base_vertex: u32,
+    owner: u32,
 };
 
 // Job without history: a blended draw, or a draw of a view without occlusion.
@@ -125,6 +130,7 @@ const LIST_WORDS: u32 = 4u;
 @group(0) @binding(5) var<storage, read> slot_lists: array<u32>;
 @group(0) @binding(6) var<storage, read_write> scan_words: array<u32>;
 @group(0) @binding(7) var<uniform> frustums: array<Frustum, 32>;
+@group(0) @binding(14) var<uniform> portals: array<vec4f, 2048>;
 @group(1) @binding(0) var<storage, read> transforms: array<InstanceTransform>;
 @group(1) @binding(3) var<storage, read> surfaces: array<SurfaceData>;
 @group(2) @binding(0) var<storage, read_write> history: array<u32>;
@@ -168,6 +174,76 @@ fn bounds(job: Job, own_box: InstanceBox, m: mat4x4f) -> InstanceBox {
     }
 
     return result;
+}
+
+// Planes of an entry of a portal visibility block, BOX_PORTAL_BLOCK_PLANES.
+const PORTAL_PLANES: u32 = 8u;
+
+// Factor of the second sector in an owner code, BOX_PORTAL_OWNER_SECOND.
+const PORTAL_OWNER_SECOND: u32 = 4096u;
+
+// Whether one of a run of entries of a portal visibility block sees a box: slot holds the
+// first vec4 of the entries, relative to the block, and their number, negative for a sector
+// seen with the frustum of the camera.
+fn portal_entries_see(b: InstanceBox, base: u32, slot: vec4f) -> bool {
+    if (slot.y < 0.0) {
+        return true;
+    }
+
+    let first = base + u32(slot.x);
+    let count = u32(slot.y);
+    for (var e = 0u; e < count; e++) {
+        var inside = true;
+        for (var i = 0u; i < PORTAL_PLANES; i++) {
+            let p = portals[first + e * PORTAL_PLANES + i];
+            if (dot(p.xyz, b.center) + p.w + dot(abs(p.xyz), b.extent) < 0.0) {
+                inside = false;
+            }
+        }
+
+        if (inside) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Whether the entries of one sector of a portal visibility block see a box: sector 0 is the
+// outdoors, whose entries the header holds; a sector the block does not hold sees nothing.
+fn portal_sector_sees(b: InstanceBox, base: u32, sector: u32) -> bool {
+    let header = portals[base];
+    if (sector == 0u) {
+        return portal_entries_see(b, base, vec4f(header.z, header.w, 0.0, 0.0));
+    }
+
+    if (sector >= u32(header.x)) {
+        return false;
+    }
+
+    return portal_entries_see(b, base, portals[base + sector]);
+}
+
+// Whether the portal traversal of the view of a frustum sees a world space box of an owner
+// (box_portal_block_sees). The block holds a header (the sectors of the index, unused, the
+// entries of the outdoors), one vec4 per sector of the index at its index (its entries) and the
+// planes of the entries. The owner code holds the index plus one of the sector that owns the box,
+// and for a box in a portal the index plus one of its other sector times PORTAL_OWNER_SECOND; the
+// box is seen when an entry of one of them sees it. A code of 0 and a frustum without a block
+// see every box.
+fn portal_visible(b: InstanceBox, f: u32, owner: u32) -> bool {
+    let base = frustums[f].flags.w;
+    if (base == 0u || owner == 0u) {
+        return true;
+    }
+
+    let first = owner % PORTAL_OWNER_SECOND;
+    let second = owner / PORTAL_OWNER_SECOND;
+    if (first != 0u && portal_sector_sees(b, base, first - 1u)) {
+        return true;
+    }
+
+    return second != 0u && portal_sector_sees(b, base, second - 1u);
 }
 
 // Whether a world space box reaches into a frustum of the group and is large enough there.
@@ -316,7 +392,7 @@ fn ranged_slot(slot: u32, t: vec2u) -> u32 {
 // The visible entry of an instance slot drawn by the arguments of a draw.
 fn visible_entry(slot: u32, draw: u32) -> Visible {
     return Visible(slot, atomicLoad(&args[draw * ARGS + 5u]),
-        atomicLoad(&args[draw * ARGS + 3u]));
+        atomicLoad(&args[draw * ARGS + 3u]), atomicLoad(&args[draw * ARGS + 6u]));
 }
 
 // Whether the light of a frustum is inside a world space box, inclusive; false for a frustum
@@ -339,7 +415,8 @@ fn decide(job: Job, slot: u32, m: mat4x4f, own_box: InstanceBox, b: InstanceBox,
     ranged: bool) -> vec2<bool>
 {
     let phase = phase_of(f);
-    let inside = !ranged && slot + 1u != job.exclude && visible(b, f) && receives(b, f);
+    let inside = !ranged && slot + 1u != job.exclude && visible(b, f) &&
+        portal_visible(b, f, u32(job.range.w)) && receives(b, f);
     var draw = inside;
     if (phase == PHASE_EARLY) {
         draw = inside && (job.history == NONE || history[job.history + slot] == 0u);
@@ -814,7 +891,8 @@ fn cull_pool(
     for (var i = group.x * 64u + local; i < total; i += groups.x * 64u) {
         let at = atomicAdd(&args[job.list * ARGS + 1u], 1u);
         let entry = visible_slots[job.first + i];
-        visible_slots[job.base + at] = Visible(entry.slot, job.mask, entry.asset_base);
+        visible_slots[job.base + at] = Visible(entry.slot, job.mask, entry.asset_base,
+            entry.owner);
     }
 }
 
