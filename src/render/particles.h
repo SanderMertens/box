@@ -39,7 +39,8 @@
  * are {min, max}; a max not above min hands out min.
  */
 typedef struct box_render_particle_block_t {
-    float model[4][4];      /**< World transform of the emitter, columns */
+    float model[4][4];      /**< World transform of the emitter, of the mover it rides for a
+                             *   BOX_RENDER_PARTICLE_MOVER pool, columns */
     float direction[4];     /**< Unit direction in emitter space or zero, w the cosine of the
                              *   spread */
     float extents[4];       /**< Half size of a box, w the radius of a sphere or disc */
@@ -112,8 +113,9 @@ typedef struct box_render_particle_block_t {
                              *   motion, which the passes read the members below for */
     uint32_t base;          /**< First slot of the pool in its particle page, set by the
                              *   backend */
-    uint32_t local;         /**< 1 when the particles are spawned, moved and kept in the space
-                             *   of model, ParticleEmitter.local */
+    uint32_t local;         /**< box_render_particle_space_t the particles are spawned, moved
+                             *   and kept in; all but BOX_RENDER_PARTICLE_WORLD keep them in
+                             *   the space of model */
     uint32_t motion_rows[4]; /**< First rows of the velocity, its max, the force and its max
                              *   of the ParticleMotion, as box_particle_motion_rows_t,
                              *   BOX_PARTICLE_CURVE_CONSTANT for a constant one or none */
@@ -121,10 +123,21 @@ typedef struct box_render_particle_block_t {
     float motion_force[4];  /**< Force xyz and drag w while constant */
     uint32_t sampled;       /**< BOX_RENDER_PARTICLE_SPAWN_GROUND and
                              *   BOX_RENDER_PARTICLE_COLLIDE_TERRAIN of the terrain of the pool */
-    uint32_t sampled_pad[3]; /**< Zero */
+    uint32_t sector;        /**< Owner code of the pool (box_sector_owner_code), whose sector lights
+                             *   its particles, set by the backend */
+    uint32_t sampled_pad[2]; /**< Zero */
     int32_t origin[4];      /**< The world origin split as box_gpu_origin_split, set by the
                              *   backend */
+    float place[4][4];      /**< Transform of the emitter in the space of model, columns: the
+                             *   identity but for a pool that rides a mover */
 } box_render_particle_block_t;
+
+/** Space of the particles of a pool, box_render_particle_block_t.local */
+typedef enum box_render_particle_space_t {
+    BOX_RENDER_PARTICLE_WORLD = 0,  /**< World space */
+    BOX_RENDER_PARTICLE_EMITTER = 1, /**< The space of the emitter, ParticleEmitter.local */
+    BOX_RENDER_PARTICLE_MOVER = 2   /**< The space of the mover it rides, ParticleEmitter.ride */
+} box_render_particle_space_t;
 
 /** The spawns of a pool stand on the surface of its terrain (ParticleEmitter.ground) */
 #define BOX_RENDER_PARTICLE_SPAWN_GROUND (1u << 0)
@@ -138,6 +151,8 @@ typedef struct box_render_particle_block_t {
 typedef struct box_render_particle_pool_t {
     ecs_entity_t entity;    /**< Entity with the ParticleEmitter */
     ecs_entity_t scene;     /**< Scene root of the emitter, 0 for the default scene */
+    uint32_t sector;        /**< Owner code of the emitter (box_sector_owner_code): a view that
+                             *   culls by portals draws the pool only where it sees its sector */
     uint32_t buffer;        /**< Handle of the particle arena */
     uint32_t offset;        /**< Byte offset of the pool in the arena */
     uint32_t capacity;      /**< Slots of the pool, with the card words of a ParticleCard
@@ -254,7 +269,8 @@ const ParticleCollision* box_render_particles_collision(
  * @param world The world
  * @param collision The ParticleCollision of the emitter, NULL for none
  * @param emitter Its values
- * @param entry The pool of the packet, receives the terrain and the flags of its block
+ * @param entry The pool of the packet with the space of its block, receives the terrain and
+ *              the flags of its block
  */
 void box_render_particles_sampled(
     const ecs_world_t *world,
@@ -276,5 +292,72 @@ const WorldTransform* box_render_particles_follow(
     const ParticleEmitter *emitter,
     const WorldTransform *transform,
     WorldTransform *buf);
+
+/** Find the space an emitter keeps its particles in: its own with local, else that of the mover
+ * it rides with ride, else the world.
+ *
+ * @param world The world
+ * @param e The emitter
+ * @param emitter The emitter values
+ * @param mover Receives the mover of BOX_RENDER_PARTICLE_MOVER, else 0
+ * @return The space
+ */
+box_render_particle_space_t box_render_particles_space(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    const ParticleEmitter *emitter,
+    ecs_entity_t *mover);
+
+/** Keep the particles of a block in the space of a mover: its model becomes the world transform
+ * of the mover and place the emitter in that space, from the difference of their translations
+ * so a mover far from the origin keeps the precision of the place.
+ *
+ * Sets the space of the block and does nothing more outside a mover.
+ *
+ * @param world The world
+ * @param space The space of the emitter
+ * @param mover The mover
+ * @param transform World transform of the emitter
+ * @param origin Render origin of the packet
+ * @param out The block
+ */
+void box_render_particles_ride(
+    const ecs_world_t *world,
+    box_render_particle_space_t space,
+    ecs_entity_t mover,
+    const WorldTransform *transform,
+    const double *origin,
+    box_render_particle_block_t *out);
+
+/** Move a pool to the space and mover of its emitter this frame.
+ *
+ * @param space The space of the pool, written
+ * @param mover The mover of the pool, written
+ * @param now The space of the emitter
+ * @param now_mover The mover of the emitter, 0 outside BOX_RENDER_PARTICLE_MOVER
+ * @return Whether either changed, so the particles of the pool are to be emptied
+ */
+bool box_render_particles_respace(
+    box_render_particle_space_t *space,
+    ecs_entity_t *mover,
+    box_render_particle_space_t now,
+    ecs_entity_t now_mover);
+
+/** Keep the model of a lingering pool on the mover it rides: the world transform of the mover
+ * relative to the render origin. Nothing changes outside BOX_RENDER_PARTICLE_MOVER or when the
+ * mover is gone.
+ *
+ * @param world The world
+ * @param space The space of the pool
+ * @param mover The mover of the pool
+ * @param origin The render origin
+ * @param out The block whose model is written
+ */
+void box_render_particles_carry(
+    const ecs_world_t *world,
+    box_render_particle_space_t space,
+    ecs_entity_t mover,
+    const double *origin,
+    box_render_particle_block_t *out);
 
 #endif

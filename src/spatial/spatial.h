@@ -15,6 +15,7 @@
 #define BOX_SPATIAL_PRIVATE_H
 
 #include <box.h>
+#include "../view/sector.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,6 +79,8 @@ typedef struct box_spatial_ray_t {
     float max_distance;          /**< Longest distance that counts, 0 for no limit */
     box_spatial_filter_t filter; /**< Narrow phase, NULL to accept every hit of the bounds */
     void *ctx;                   /**< Context passed to filter */
+    box_sector_scope_t sector;   /**< Hit only what this sector owns, zero for everything; set
+                                  *   shapes with it, as a mover may hold shapes of several */
     bool ui;                     /**< Also hit UI elements without a shape, false for shapes only */
     bool shapes;                 /**< Hit the shapes under a mover one by one, false to hit the
                                   *   mover */
@@ -89,8 +92,7 @@ typedef struct box_spatial_stats_t {
     int32_t entities; /**< Indexed entities, the shapes under movers included */
     int32_t movers;   /**< Movers, each one leaf of the dynamic tree over the shapes under it */
     int32_t updated;  /**< Entities the last update placed again */
-    int32_t rebound;  /**< Movers and dynamic UI elements whose transform changed since the
-                       *   last update */
+    int32_t rebound;  /**< Movers whose transform changed since the last update */
     int32_t moved;    /**< Dynamic leaves the last update moved in their tree */
     int32_t visited;  /**< Changed entities and movers the last update looked at, 0 for an
                        *   update that found nothing to do */
@@ -172,6 +174,7 @@ int32_t box_spatial_expand_box(
  * @param scene The scene, 0 for the default scene
  * @param min Minimum corner of the box
  * @param max Maximum corner of the box
+ * @param sector Find only what this sector owns, NULL for everything
  * @param result Vector of box_spatial_shape_t the shapes are appended to
  * @return Number of shapes appended
  */
@@ -180,6 +183,7 @@ int32_t box_spatial_overlap_shapes(
     ecs_entity_t scene,
     const vec3 min,
     const vec3 max,
+    const box_sector_scope_t *sector,
     ecs_vec_t *result);
 
 /** Get the local bounds and the solid the index holds for a shape.
@@ -212,10 +216,10 @@ int32_t box_spatial_overlap_sphere(
 
 /** Get a counter that changes whenever a query on the static and UI trees of a scene can answer
  * differently: an entity indexed, removed, disabled, moved, reshaped, or a scene that gains or
- * loses its index. Movers do not count.
+ * loses its index. Movers do not count, nor the UI elements under them.
  *
  * Reading it places nothing. A change counts with the update that indexes it, a removal and a
- * disabled entity at once, a dynamic UI element when a query places it.
+ * disabled entity at once.
  *
  * @param world The world
  * @param scene The scene, 0 for the default scene

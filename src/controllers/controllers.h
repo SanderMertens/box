@@ -18,8 +18,8 @@ typedef enum box_controller_action_id_t {
     BoxControllerBack,       /**< Move against the yaw in the XZ plane */
     BoxControllerLeft,       /**< Strafe left in the XZ plane */
     BoxControllerRight,      /**< Strafe right in the XZ plane */
-    BoxControllerUp,         /**< Move up along Y */
-    BoxControllerDown,       /**< Move down along Y */
+    BoxControllerUp,         /**< Move a camera up along Y */
+    BoxControllerDown,       /**< Move a camera down along Y */
     BoxControllerFast,       /**< Move faster while held */
     BoxControllerLook,       /**< Turn with the cursor while held */
     BoxControllerTurnLeft,   /**< Turn left while held */
@@ -30,7 +30,6 @@ typedef enum box_controller_action_id_t {
     BoxControllerRelease,    /**< Release a captured cursor when pressed */
     BoxControllerJump,       /**< Leave the ground when pressed */
     BoxControllerCrouch,     /**< Lower the eye and walk slower while held */
-    BoxControllerFly,        /**< Toggle free flight when pressed */
     BoxControllerUse,        /**< Take a DriveSeat or get out of it when pressed */
     BoxControllerAutomatic,  /**< Switch the Gearbox of a DriveSeat to automatic or back */
     BoxControllerBoost,      /**< Boost from a DriveSeat while held */
@@ -38,6 +37,8 @@ typedef enum box_controller_action_id_t {
     BoxControllerThrow,      /**< Charge a throw with a Grabber while held */
     BoxControllerYawLeft,    /**< Rudder to the left in a DriveSeat while held */
     BoxControllerYawRight,   /**< Rudder to the right in a DriveSeat while held */
+    BoxControllerRaise,      /**< Shift up, or lift, in a DriveSeat */
+    BoxControllerLower,      /**< Shift down, or sink, in a DriveSeat */
     BoxControllerActionCount /**< Number of controller actions */
 } box_controller_action_id_t;
 
@@ -47,6 +48,9 @@ typedef enum box_controller_kind_t {
     BoxControllerFirstPerson, /**< FirstPersonController */
     BoxControllerKindCount    /**< Number of controller kinds */
 } box_controller_kind_t;
+
+/** Most actions a kind of controller reads */
+#define BOX_CONTROLLER_ACTIONS_MAX (25)
 
 /** Name, descriptions and default keys of one controller action */
 typedef struct box_controller_action_t {
@@ -63,8 +67,9 @@ extern const box_controller_action_t box_controller_actions[BoxControllerActionC
 typedef struct box_controller_map_t {
     ecs_entity_t scope;                            /**< box.controllers.camera or first_person */
     int32_t count;                                 /**< Actions the kind reads */
-    ecs_entity_t actions[BoxControllerActionCount]; /**< The actions, by action id */
-    ecs_entity_t alts[BoxControllerActionCount];   /**< Their child bindings, 0 for none */
+    ecs_entity_t actions[BOX_CONTROLLER_ACTIONS_MAX]; /**< The actions, by action id, 0 for one the
+                                                   *   kind does not have */
+    ecs_entity_t alts[BOX_CONTROLLER_ACTIONS_MAX]; /**< Their child bindings, 0 for none */
     bool active;                                   /**< The actions are enabled */
     bool capturing;                                /**< A controller of the kind with
                                                     *   turn.capture manages Input.capture */
@@ -89,8 +94,8 @@ extern ECS_COMPONENT_DECLARE(ControllerActionMap);
 /** What the actions of one scope ask a controller for this frame */
 typedef struct box_controller_input_t {
     ecs_entity_t scope;                     /**< Scope of the actions, 0 for none */
-    bool held[BoxControllerActionCount];    /**< Which actions are down */
-    bool pressed[BoxControllerActionCount]; /**< Which actions went down this frame */
+    bool held[BOX_CONTROLLER_ACTIONS_MAX];    /**< Which actions are down */
+    bool pressed[BOX_CONTROLLER_ACTIONS_MAX]; /**< Which actions went down this frame */
     vec2 look;                              /**< Cursor movement of the Look action */
     vec2 motion;                            /**< Cursor movement of the frame */
     bool captured;                          /**< The platform holds the cursor */
@@ -105,6 +110,9 @@ typedef struct box_controller_input_t {
 
 /** Upward component of the normal of an edge the drop of a step rests on */
 #define BOX_CONTROLLER_SUPPORT (0.3f)
+
+/** Distance beyond the radius of a body at which it takes hold of a Climbable shape */
+#define BOX_CONTROLLER_REACH (0.15f)
 
 /** Shape a collider has in its own frame */
 typedef enum box_collider_kind_t {
@@ -176,12 +184,16 @@ typedef struct box_controller_body_t {
     float probe;         /**< Distance below the feet the ground is searched for, 0 for none */
     bool upright;        /**< Surfaces too steep to stand on block like walls, never lift it */
     bool physics;        /**< Moves among the rigid bodies, box_controller_mover_move */
+    bool afloat;         /**< Was in water, where it stays under what is over it */
 } box_controller_body_t;
 
 /** What a move of a body ran into */
 typedef struct box_controller_hit_t {
     bool grounded; /**< The body ended on a surface flat enough to stand on */
+    ecs_entity_t ground; /**< Shape of that surface, 0 for none or a terrain */
     bool blocked;  /**< A shape pushed the body back */
+    float stepped; /**< Height the step onto a ledge raised the feet */
+    float dropped; /**< Height the ground probe lowered the feet */
     bool steep;    /**< The body touched a surface too steep to stand on that is not a ceiling */
     vec3 wall;     /**< Normal of the steep surface that faces up the most, zero for none */
 } box_controller_hit_t;
@@ -204,6 +216,20 @@ typedef struct ControllerRest {
 
 extern ECS_COMPONENT_DECLARE(ControllerRest);
 
+/** How a first person controller gets into a seat or out of it. Added with
+ * FirstPersonController.
+ */
+typedef struct ControllerSeat {
+    float left;    /**< Share of the way that is left, 0 when it is through */
+    vec3 at;       /**< Into the seat: where the eye was, from the place in the frame of the seat */
+    vec3 look;     /**< Into the seat: pitch, yaw and roll of the view, from those in the seat */
+    bool leaves;   /**< It gets out */
+    int32_t exit;  /**< Out of the seat: which exit it takes, box_seat_feet */
+    float raise;   /**< Out of the seat: height the feet come out above the exit */
+} ControllerSeat;
+
+extern ECS_COMPONENT_DECLARE(ControllerSeat);
+
 /** Scratch of the controller moves of a world, a private singleton */
 typedef struct ControllerScratch {
     ecs_vec_t found;    /**< box_spatial_shape_t, the shapes a read of the shapes overlaps */
@@ -219,6 +245,8 @@ extern ECS_COMPONENT_DECLARE(ControllerScratch);
  * A Box, Quad, Sphere, IcoSphere, Cylinder or Capsule is that solid while its transform keeps it
  * so, any other shape the faces of its unit mesh placed by its transform and scale, exact
  * under any rotation, scale or shear. Terrain tiles are not indexed: bodies use the height field.
+ * The Cutouts of a shape open it, but those of a Water, which only change how it is drawn: a
+ * DryVolume keeps water off a body.
  *
  * @param world The world
  * @param scratch The scratch that keeps the faces of the meshes
@@ -451,6 +479,73 @@ bool box_controller_ground_below(
     const box_controller_body_t *body,
     const Position *feet);
 
+/** Find the nearest shape of the scene of a body below its feet.
+ *
+ * @param world The world
+ * @param body The body
+ * @param feet The bottom of the capsule
+ * @return The shape a ray down from the lower cap hits first, 0 for none
+ */
+ecs_entity_t box_controller_ground_shape(
+    ecs_world_t *world,
+    const box_controller_body_t *body,
+    const Position *feet);
+
+/** Get the world transform of a mover from its Position, Rotation and Scale as they are now,
+ * not as the last WorldTransform update left it, and those of its ancestors (controllers/pose.c).
+ *
+ * @param world The world
+ * @param e The entity
+ * @param out Receives the transform
+ * @return false when the entity has no place in the world
+ */
+bool box_controller_pose(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    mat4 out);
+
+/** Move a point and its yaw with the mover that carries it since the last call
+ * (controllers/ride.c).
+ *
+ * The carrier's world transform now, times the inverse of its pose at the last call, moves the
+ * point and adds its turn about the vertical axis to the yaw; the pose becomes the transform
+ * now. A carrier that is gone is dropped.
+ *
+ * @param world The world
+ * @param rider The body to move among the colliders of the mover, to go to where they are, which is
+ *   behind the mover itself until the end of the frame; 0 to go to the mover
+ * @param carrier The mover, 0 for none, cleared when it is gone
+ * @param pose Its world transform at the last call, 16 floats as a mat4, written
+ * @param p The point, moved in place
+ * @param r The rotation whose yaw (y) turns with the carrier, NULL to leave it
+ * @return Whether the point or the yaw changed
+ */
+bool box_controller_ride(
+    ecs_world_t *world,
+    ecs_entity_t rider,
+    ecs_entity_t *carrier,
+    float *pose,
+    Position *p,
+    Rotation *r);
+
+/** Take the mover of the shape a body stands on as its carrier (controllers/ride.c).
+ *
+ * A carrier that changes starts from its WorldTransform, the pose of its colliders among which
+ * the body moved, so the next box_controller_ride carries the body on from there.
+ *
+ * @param world The world
+ * @param rider The body
+ * @param shape The shape below the feet, 0 for none
+ * @param carrier The carrier, written: the mover of the shape, 0 when it moves with none
+ * @param pose Its world transform, 16 floats as a mat4, written when the carrier changes
+ */
+void box_controller_board(
+    ecs_world_t *world,
+    ecs_entity_t rider,
+    ecs_entity_t shape,
+    ecs_entity_t *carrier,
+    float *pose);
+
 /** Get whether a body moves with the character mover of Box3D: when it asks for it and there is a
  * Box3D world, which the first RigidBody makes.
  *
@@ -489,7 +584,7 @@ bool box_controller_mover_move(
  * @return true when it overlaps none
  */
 bool box_controller_mover_fits(
-    const ecs_world_t *world,
+    ecs_world_t *world,
     const box_controller_body_t *body,
     const Position *feet);
 
@@ -501,7 +596,7 @@ bool box_controller_mover_fits(
  * @return true when there is one
  */
 bool box_controller_mover_ground_below(
-    const ecs_world_t *world,
+    ecs_world_t *world,
     const box_controller_body_t *body,
     const Position *feet);
 
@@ -590,10 +685,268 @@ void box_first_person_controller_ctor(
 
 /** Walk, jump, fly and turn the entities that have a first person controller.
  *
+ * A body moves among the colliders of the mover it stands on where they are, at its pose of the
+ * last frame, then goes with the mover to its pose now (box_controller_ride).
+ *
  * @param it Iterator over FirstPersonController, Position and Rotation
  */
 void BoxFirstPersonControllerUpdate(
     ecs_iter_t *it);
+
+/** Test whether a shape blocks controllers: Water shapes are fluid and do not.
+ *
+ * @param world The world
+ * @param e The shape
+ * @return false for a Water shape
+ */
+bool box_collider_solid(
+    const ecs_world_t *world,
+    ecs_entity_t e);
+
+/** Intersect a ray with a shape: the faces of its mesh or its exact solid (box_collider_ray).
+ *
+ * @param world The world
+ * @param e The shape
+ * @param relative_to World position the ray is relative to
+ * @param origin Origin of the ray
+ * @param dir Direction of the ray, need not be normalized
+ * @param max Longest distance along dir that counts, in lengths of dir
+ * @param t Receives the distance of the nearest hit in lengths of dir
+ * @param normal Receives the normal of the surface at the hit, may be NULL
+ * @return true when the ray hits
+ */
+bool box_collider_cast(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    const dvec3 relative_to,
+    const vec3 origin,
+    const vec3 dir,
+    float max,
+    float *t,
+    vec3 normal);
+
+/** Find the shapes of a body's scene whose bounds overlap a box, the shapes under movers
+ * included, that the sector of the body owns (box_move_sector_find).
+ *
+ * @param world The world
+ * @param body The body
+ * @param feet Its feet
+ * @param min Minimum corner of the box
+ * @param max Maximum corner of the box
+ * @param out Vector of ecs_entity_t the shapes are appended to
+ * @return Number of shapes appended
+ */
+int32_t box_controller_near(
+    ecs_world_t *world,
+    const box_controller_body_t *body,
+    const Position *feet,
+    const vec3 min,
+    const vec3 max,
+    ecs_vec_t *out);
+
+/** A Climbable shape a body touches */
+typedef struct box_controller_ladder_t {
+    ecs_entity_t shape; /**< The shape */
+    float below;        /**< Distance of the feet below its top, along up */
+    vec3 up;            /**< Unit axis of the shape nearest the world's up, the way it climbs */
+} box_controller_ladder_t;
+
+/** Find a Climbable shape, or one below a Climbable entity, within reach of a body.
+ *
+ * A body reaches a shape whose box in its own frame, grown across by the radius, by
+ * BOX_CONTROLLER_REACH and a little more once it holds it, holds its feet, from a little below its
+ * bottom up to a little above its top: the same at any heading or tilt of a mover carrying it.
+ *
+ * @param world The world
+ * @param body The body
+ * @param feet The bottom of the capsule
+ * @param held true when the body holds a Climbable shape
+ * @param out The shape in reach, written when there is one
+ * @return true when a Climbable shape is in reach
+ */
+bool box_controller_ladder(
+    ecs_world_t *world,
+    const box_controller_body_t *body,
+    const Position *feet,
+    bool held,
+    box_controller_ladder_t *out);
+
+/** Find the surface of the water a body is in.
+ *
+ * Water is a shape with the Water material. Its surface is where a ray down from above the
+ * body enters it, so a flat mesh, a box or any other mesh all work.
+ *
+ * The water is open, no solid shape above the feet: a room dug below its level stays dry, and
+ * so does covered water, a sea plane under an island. A body that was afloat stays in the water as
+ * it dives under a ship. Water outside a DryVolume does not reach a body in it
+ * either, the sea under an open hatch in the hold.
+ *
+ * @param world The world
+ * @param body The body
+ * @param feet The bottom of the capsule
+ * @param reach How far above the feet the surface may lie
+ * @param below How far below the feet the surface may lie, 0 for feet under the surface
+ * @param level Receives the height of the surface
+ * @return true when a water surface lies within reach above or below the feet
+ */
+bool box_controller_water(
+    ecs_world_t *world,
+    const box_controller_body_t *body,
+    const Position *feet,
+    float reach,
+    float below,
+    float *level);
+
+/** Find the water that each awake body with Buoyancy.find is in.
+ *
+ * @param it Iterator over Buoyancy
+ */
+void BoxBuoyancyFind(
+    ecs_iter_t *it);
+
+/** Arc length table of a closed route (controllers/route.c) */
+typedef struct box_route_t {
+    int32_t count;     /**< Segments, one per waypoint */
+    int32_t samples;   /**< Samples, BOX_ROUTE_STEPS per segment */
+    vec3 (*cubics)[4]; /**< Cubic Bezier points of every segment */
+    float *lengths;    /**< Arc length at every sample, from 0 */
+    float *params;     /**< Segment index plus segment parameter at every sample */
+    float total;       /**< Length of the route, back to its start */
+} box_route_t;
+
+/** Samples of one segment of a route */
+#define BOX_ROUTE_STEPS 64
+
+/** Build the arc length table of a closed Path3D.
+ *
+ * @param path The path, may be NULL
+ * @param route The table, written; free it with box_route_fini
+ * @return Whether the path is valid, closed and longer than zero
+ */
+bool box_route_init(
+    const Path3D *path,
+    box_route_t *route);
+
+/** Free the arrays of a route table.
+ *
+ * @param route The table
+ */
+void box_route_fini(
+    box_route_t *route);
+
+/** Wrap a distance into a route, 0 up to its length.
+ *
+ * @param route The table
+ * @param distance The distance, any value
+ * @return The distance on the route
+ */
+float box_route_wrap(
+    const box_route_t *route,
+    float distance);
+
+/** Evaluate the place and the direction of the tangent at a distance along a route.
+ *
+ * @param route The table
+ * @param distance The distance, wrapped into the route
+ * @param at Receives the place
+ * @param heading Receives the heading of the tangent, 0 along +Z, positive toward +X
+ */
+void box_route_at(
+    const box_route_t *route,
+    float distance,
+    vec3 at,
+    float *heading);
+
+/** Find the sample of a route nearest to a point, on a stretch of it.
+ *
+ * @param route The table
+ * @param point The point
+ * @param from Distance along the route at which the stretch starts
+ * @param reach Length of the stretch
+ * @return The distance along the route of that sample
+ */
+float box_route_nearest(
+    const box_route_t *route,
+    const vec3 point,
+    float from,
+    float reach);
+
+/** The distance along a route of one of its waypoints.
+ *
+ * @param route The table
+ * @param index The waypoint, wrapped into the route
+ * @return Its distance
+ */
+float box_route_waypoint(
+    const box_route_t *route,
+    int32_t index);
+
+/** Test whether a point lies in a volume: inside its outline and between its bottom and its top, in
+ * the frame of the WorldTransform of its entity (controllers/dry_volume.c).
+ *
+ * @param world The world
+ * @param e The entity with the volume
+ * @param volume The volume
+ * @param point The point in world space
+ * @return true when the volume holds the point, false for one without an outline
+ */
+bool box_dry_volume_holds(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    const DryVolume *volume,
+    const vec3 point);
+
+/** Test whether a DryVolume that holds a point, the feet of a body or an eye, keeps a Water away.
+ *
+ * Water does not flood a DryVolume whose floor lies below its surface, or is taken there;
+ * water below the entity of the volume, as a pool aboard, is still in it.
+ *
+ * @param world The world
+ * @param scene Scene of the body or the eye, 0 for the default scene
+ * @param e The Water shape
+ * @param point The point in world space
+ * @return true when a DryVolume of the scene shuts the water out
+ */
+bool box_water_shut_out(
+    ecs_world_t *world,
+    ecs_entity_t scene,
+    ecs_entity_t e,
+    const vec3 point);
+
+/** Constructor of RouteFollower with its defaults (controllers/route_follower.c). */
+void box_route_follower_ctor(
+    void *ptr,
+    int32_t count,
+    const ecs_type_info_t *ti);
+
+/** Constructor of RouteStop with its defaults (controllers/route_follower.c). */
+void box_route_stop_ctor(
+    void *ptr,
+    int32_t count,
+    const ecs_type_info_t *ti);
+
+/** Constructor of Mooring with its defaults (controllers/route_follower.c). */
+void box_mooring_ctor(
+    void *ptr,
+    int32_t count,
+    const ecs_type_info_t *ti);
+
+/** Constructor of RouteBackoff with its defaults (controllers/route_follower.c). */
+void box_route_backoff_ctor(
+    void *ptr,
+    int32_t count,
+    const ecs_type_info_t *ti);
+
+/** Steer what has a RouteFollower along its route (controllers/route_follower.c). */
+void BoxRouteFollow(
+    ecs_iter_t *it);
+
+/** Register the fly command (controllers/commands.c).
+ *
+ * @param world The world
+ */
+void box_controller_commands_init(
+    ecs_world_t *world);
 
 /** Get the Position the first person controller of an entity puts its eye at: the feet below
  * the Position settled as a frame of the controller settles them, the eye above them.
@@ -664,11 +1017,13 @@ void box_drive_seat_ctor(
     int32_t count,
     const ecs_type_info_t *ti);
 
-/** Take a seat or leave it when Use is pressed, and drive from the seat of a controller.
+/** Take a seat or leave it when Use is pressed, and drive from the seat of a controller. The eye
+ * and the view go there and back smoothly; it is out of the seat when they arrive.
  *
  * @param stage The stage of the system
  * @param e The controlled entity
  * @param fp The controller, its seat is written
+ * @param way How it gets in or out, written
  * @param in The input of the frame
  * @param p The position of its eye, written in a seat and by leaving it
  * @param r Its rotation, written in a seat and by leaving it
@@ -679,6 +1034,7 @@ bool box_seat_update(
     ecs_world_t *stage,
     ecs_entity_t e,
     FirstPersonController *fp,
+    ControllerSeat *way,
     const box_controller_input_t *in,
     Position *p,
     Rotation *r,

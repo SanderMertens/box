@@ -3,8 +3,9 @@
  * @brief Rigid bodies simulated with Box3D.
  *
  * Only entities with a RigidBody take part. A body collides with its own shape and with the shapes
- * of its descendants, except those below another RigidBody. All bodies of a world share one
- * simulation, in world space, whatever scene or parent they are in.
+ * of its descendants, except those below another RigidBody. Bodies meet in world space, whatever
+ * parent they are in, unless they are in different sectors that overlap: each group of sectors that
+ * do not has a simulation of its own.
  *
  * The step runs in EcsPreStore, after the transforms of the frame, and writes the Position and
  * Rotation that the next frame draws. It follows GameClock.
@@ -35,9 +36,14 @@ ECS_ENUM(RigidBodyKind, {
 
 /** Body of the physics simulation, with the shapes of the entity and its descendants.
  *
- * A Box, Sphere, IcoSphere and Capsule collide as they are. Of other shapes a static body has the
- * triangles, so it can be hollow, and other bodies the convex hull. A flat shape has no hull. The
- * holes of a Cutout are not seen. A body without shapes does nothing.
+ * A Box, Sphere, IcoSphere and Capsule collide as they are. Of other shapes a dynamic body has the
+ * convex hull, or the triangles of a flat shape, and other bodies the triangles, so they can be
+ * hollow. The holes of a Cutout are not seen. A body without shapes does nothing.
+ *
+ * A shape with a TriangleCollider has its triangles on a dynamic body too, such as the deck and
+ * the sides of a ship. Triangles there have no mass and don't touch those of other bodies.
+ *
+ * A kinematic body passes through the bodies above it, as a door through its frame.
  *
  * A static body on a Terrain with an extent is its ground, at its query_spacing, and not the shapes
  * below it. It keeps the query tiles of the whole extent resident, and the simulation waits until
@@ -116,8 +122,10 @@ ECS_STRUCT(DriveControls, {
                    *   automatic one writes it */
     float boost; /**< Share of the force of a Booster, from 0 to 1 */
     float lift;  /**< Climb, from -1 full down to 1 full up */
-    int32_t driven; /**< 1 while there is a driver, without one a RotorPilot lands and stops */
+    int32_t driven; /**< 1 while there is a driver, 2 while a RouteFollower flies it. At 0 a
+                     *   RotorPilot lands and stops */
     float yaw;   /**< Rudder of a Wing, from -1 full right to 1 full left */
+    float side;  /**< What a RotorPilot flies sideways, from -1 full right to 1 full left */
 });
 
 /** Pushes a dynamic body forward while the boost of its DriveControls, which it implies, is set */
@@ -134,6 +142,19 @@ ECS_STRUCT(Buoyancy, {
     float level; /**< World height of the water */
     vec3 drag;   /**< Share of its speed along each local axis that the water takes per second when
                   *   all of it is under water */
+    bool find;   /**< Floats in the Water shape it is in, whose height is written to level */
+});
+
+/** Tells how hard a dynamic body hits what it collides with and, with a Buoyancy, the water it falls
+ * into. Each hit or splash counts one up and sets the component, for a sound or a script to follow.
+ * What rests, rolls or slides on something does not hit it.
+ */
+ECS_STRUCT(BodyImpacts, {
+    float threshold;    /**< Least speed that counts, 1 by default, and no hit counts below 1 */
+    int32_t hits;       /**< Hits so far, at most one a frame, written */
+    float hit_speed;    /**< Speed at which it met what it last hit, written */
+    int32_t splashes;   /**< Times it fell into water so far, written */
+    float splash_speed; /**< Speed it last fell into water with, written */
 });
 
 /** Blades that spin about the local Y axis of the entity, a part of the dynamic RigidBody above it.
@@ -166,16 +187,19 @@ ECS_STRUCT(Propeller, {
 });
 
 /** Flies a dynamic body like a helicopter with its DriveControls, which it implies, only by the
- * pitch of the blades of its Rotors: one that lifts, and one on its side that turns it.
+ * pitch of the blades of its Rotors: one that lifts, and one on its side that turns it. Several
+ * that lift around its middle, neighbors with opposite spins, lean and turn it as on a drone, by
+ * how much each lifts and by the drag of its blades.
  *
- * It keeps its height and place by itself: move leans it forward or back, lift climbs and turn
- * yaws, as far as the blades carry it.
+ * It keeps its height and place by itself: move leans it forward or back, side to a side, lift
+ * climbs and turn yaws, as far as the blades carry it.
  */
 ECS_STRUCT(RotorPilot, {
     float speed;  /**< World units per second forward it aims for at a full move */
     float climb;  /**< World units per second up at a full lift */
     float tilt;   /**< Greatest angle in radians it leans by */
     float turn;   /**< Radians per second it yaws with at a full turn */
+    float quick;  /**< Times faster than a helicopter it gets to its speed, 0 for 1. Small craft */
     bool running; /**< Whether the rotors run: there is a driver or it has not landed, written */
 });
 

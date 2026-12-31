@@ -12,7 +12,7 @@ direction from its transform.
 | `DirectionalLight` | `intensity` 1, `bake` Mixed | Travels along local +Z. Intensity = irradiance on a facing surface: pi with white Rgb lights a surface at its base color |
 | `PointLight` | `intensity` 1, `range` 10, `bake`, `shadows` false, `shadow_resolution` 512 | Falloff `intensity / d^2` windowed to 0 at `range`. Range and intensity scale with uniform world scale (`range * s`, `intensity * s^2`) |
 | `SpotLight` | `intensity` 1, `range` 10, `inner_angle` 20, `outer_angle` 30 (half angles, deg), `bake`, `shadows`, `shadow_resolution` 512 | Along local +Z. Shadow tile covers up to 80 deg |
-| `AmbientLight` | `sky` {118,130,149}, `ground` {79,74,68}, `intensity` 1 | Hemisphere ambient; on the Scene root (singleton for the default scene); multiple sum |
+| `AmbientLight` | `sky` {118,130,149}, `ground` {79,74,68}, `intensity` 1 | Hemisphere ambient; on the Scene root (singleton for the default scene); multiple sum. On a `Sector` it lights that sector alone |
 | `Cookie` (`LightCookie`) | `texture`, `projection` Plane/Light, `size` 4000, `height` 1500, `offset`, `velocity`, `threshold` 0.5, `softness` 0.5, `strength` 1 | Single channel texture scaling direct light of the first DirectionalLight only; needs `Scene.cookies` |
 
 `bake` (`LightBakeMode`, script constants `Mixed`, `Realtime`, `Baked`): Mixed = realtime direct
@@ -34,7 +34,7 @@ no per-frame cost, no view shadows). Without a `Bake` in the scene every mode is
 
 | Component | Fields (defaults) | Notes |
 |---|---|---|
-| `PlanarReflection` | `resolution` 0.5 (0.125..1), `clip_offset` 0.02, `distortion` 0.02 | Mirror about the plane through the entity facing local +Y. Needs a `MeshShader` with `planar_reflection`. Max `BOX_PLANAR_REFLECTION_MAX` = 2 per view |
+| `PlanarReflection` | `resolution` 0.5 (0.125..1), `clip_offset` 0.02, `distortion` 0.02, `double_sided` | Mirror about the plane through the entity facing local +Y, `double_sided` also on its back. Needs a `MeshShader` with `planar_reflection`. Max `BOX_PLANAR_REFLECTION_MAX` = 2 per view |
 | `FogVolume` | `extent` {5,5,5}, `density` 0.1, `color` white, `absorption` 0, `asymmetry` 0.3, `edge_fade` 1, `sun_inscatter`/`ambient_inscatter`/`light_inscatter` 1, `noise_strength` 0, `noise_scale` 4, `wind`, `shape` FogVolumeBox (or FogVolumeEllipsoid, inscribed in the box, or FogVolumeUnbounded, all space), `height_falloff` 0 (thins toward the top; unbounded: above the entity), `edge_noise` 0 (noise erodes the faded border) | Box, ellipsoid or scene-wide fog lit in the froxel grid of each view with `LightSettings.fog_volumes` (ctor true), up to `LightSettings.fog_distance` (ctor 100); max 32 per view, unbounded ones kept first |
 | `StarField` | `count` 20000 (max 1e6), `seed` 1, `brightness` 6, `falloff` 4, `size` 1.5 px, `temperature_min` 3000, `temperature_max` 12000, `saturation` 0.6, `band` 0.4, `band_width` 8 | GPU generated stars behind all geometry; galactic plane = local XZ. Not seen by captures/IBL |
 | `Environment` | `resolution` 256 (power of two 8..1024), `filter` Ggx/Box | Environment source cubemap; adds `EnvironmentStatus` (`version`, `error`) |
@@ -105,6 +105,8 @@ mirror { Position: {0, 1.5, -4}; Rotation: {1.5708, 0, 0}; Box: {2, 0.05, 3}
 - `PlanarReflection` replaces probe/environment specular on the shape's mesh (fades to probes
   above roughness 0.6). It does not reflect transmissive or Water shapes, fog volumes, 2D, text
   or effects; orthographic views and captures render none.
+- Where sectors share a position, mirrors, probes and the bake show one of them:
+  [sectors.md](sectors.md#mirrors-probes-and-baked-light).
 - `FogVolume` noise is in world space: moving the box does not drag the billows.
 - A `FogVolumeUnbounded` volume ignores `extent`, `edge_fade` and `edge_noise` and is never
   culled; with the density, falloff and base height (its position) of a `HeightFog` it gives

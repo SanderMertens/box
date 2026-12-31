@@ -238,6 +238,16 @@
                 ]
             },
             {
+                "id": "PickRange",
+                "testcases": [
+                    "within_range",
+                    "beyond_range_passes",
+                    "child_of_range",
+                    "nearest_range_counts",
+                    "zero_has_no_limit"
+                ]
+            },
+            {
                 "id": "TextSpans",
                 "testcases": [
                     "glyph_to_color",
@@ -855,6 +865,8 @@
                 "testcases": [
                     "stops_pass_through",
                     "press_stays_on_panel",
+                    "captured_aims_middle",
+                    "captured_moves_follower",
                     "mouse_binding",
                     "camera_look_and_zoom",
                     "hover_and_wheel",

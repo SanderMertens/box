@@ -77,14 +77,18 @@ void box_gpu_particles_receivers(
  * the camera it culls with. A view without CullSettings.enabled keeps every particle.
  *
  * @param gpu The backend
+ * @param packet The packet
  * @param v The view
+ * @param place The sectors the reflection shows, NULL for a view
  * @param slot Slot of the view or the reflection in the view buffer
  * @param view_proj World to clip space of the camera it culls with
  * @param pixels Pixels of a world unit at a clip space w of 1, or of an orthographic camera
  */
 void box_gpu_particles_cull_add(
     box_gpu_t *gpu,
+    const box_render_packet_t *packet,
     const box_render_view_t *v,
+    const box_render_place_t *place,
     int32_t slot,
     mat4 view_proj,
     float pixels);

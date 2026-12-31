@@ -1,0 +1,100 @@
+using box.transform
+using box.portal
+using box.geometry
+using box.physics
+
+// Props of the bunker compound alone, a prefab per model like those of the kit (kit/models.flecs)
+
+prefab BunkerModel_pillar {
+  part_0 : KitMat_concrete { Position: {0, 4, 0}; Box: {1.6, 8, 1.6} }
+  part_1 : KitMat_hazard { Position: {0, 0.15, 0}; Box: {1.9, 0.3, 1.9} }
+}
+
+prefab BunkerModel_lampPost {
+  part_0 : KitMat_metal { Position: {0, 2.05, 0}; Cylinder: {segments: 8, length: 4.1, radius: 0.08} }
+  part_1 : KitMat_metal { Position: {0.35, 4.1, 0}; Box: {0.9, 0.08, 0.1} }
+  part_2 : KitMat_lamp { Position: {0.7, 4, 0}; Box: {0.4, 0.08, 0.25} }
+}
+
+prefab BunkerModel_tree {
+  part_0 : BunkerMat_bark { Position: {0, 1.1, 0}; Cylinder: {segments: 7, length: 2.2, radius: 0.18} }
+  part_1 : BunkerMat_leaves { Position: {0, 2.9, 0}; Cone: {segments: 8, length: 2.6, radius: 1.6} }
+  part_2 : BunkerMat_leaves { Position: {0, 4, 0}; Cone: {segments: 8, length: 2.2, radius: 1.15} }
+  part_3 : BunkerMat_leaves { Position: {0, 4.85, 0}; Cone: {segments: 8, length: 1.7, radius: 0.7} }
+}
+
+prefab BunkerModel_rock {
+  part_0 : BunkerMat_rock { Position: {0, 0.1, 0}; Cylinder: {segments: 5, length: 0.6, radius: 0.9} }
+  part_1 : BunkerMat_rock { Position: {0, 0.65, 0}; Cone: {segments: 5, length: 0.5, radius: 0.9} }
+}
+
+prefab BunkerModel_bench {
+  part_0 : KitMat_wood { Position: {0, 0.45, 0}; Box: {1.8, 0.08, 0.45} }
+  part_1 : KitMat_metal { Position: {-0.75, 0.22, 0}; Box: {0.1, 0.45, 0.4} }
+  part_2 : KitMat_metal { Position: {0.75, 0.22, 0}; Box: {0.1, 0.45, 0.4} }
+}
+
+prefab BunkerModel_planter {
+  part_0 : KitMat_concrete { Position: {0, 0.3, 0}; Box: {2.2, 0.6, 2.2} }
+  part_1 : BunkerMat_soil { Position: {0, 0.61, 0}; Box: {2, 0.02, 2} }
+}
+
+prefab BunkerModel_barrierWall {
+  part_0 : KitMat_concrete { Position: {0, 2.7, 0}; Box: {0.8, 4.6, 30} }
+  part_1 : KitMat_hazard { Position: {0, 0.2, 0}; Box: {0.8, 0.4, 30} }
+}
+
+prefab BunkerModel_safe {
+  part_0 : KitMat_metal { Position: {0, 0.8, 0}; Box: {1.4, 1.6, 1} }
+  part_1 : KitMat_autodoor { Position: {0, 0.8, 0.51}; Box: {1.1, 1.3, 0.03} }
+  part_2 : KitMat_hazard { Position: {0.3, 0.83, 0.52}; Cylinder: {segments: 10, length: 0.06, radius: 0.12} }
+}
+
+prefab BunkerModel_quay {
+  part_0 : BunkerMat_quay { Position: {0, -4.25, 0}; Box: {8, 9.5, 100} }
+  part_1 : KitMat_hazard { Position: {3.75, 0.53, 0}; Box: {0.3, 0.06, 100} }
+  part_2 : ShipMat_antifouling { Position: {4.05, -0.6, 0}; Box: {0.14, 1.2, 100} }
+}
+
+// Its arm ends short of the masts of the cargo ship at the quay
+prefab BunkerModel_gantry {
+  part_0 : KitMat_crane { Position: {-3.5, 7, -5}; Box: {0.8, 14, 0.8} }
+  part_1 : KitMat_crane { Position: {3.5, 7, -5}; Box: {0.8, 14, 0.8} }
+  part_2 : KitMat_crane { Position: {-3.5, 7, 5}; Box: {0.8, 14, 0.8} }
+  part_3 : KitMat_crane { Position: {3.5, 7, 5}; Box: {0.8, 14, 0.8} }
+  part_4 : KitMat_crane { Position: {0, 1, -5}; Box: {7.8, 0.6, 0.6} }
+  part_5 : KitMat_crane { Position: {0, 1, 5}; Box: {7.8, 0.6, 0.6} }
+  part_6 : KitMat_crane { Position: {1, 14.5, -1.2}; Box: {18, 1, 0.8} }
+  part_7 : KitMat_crane { Position: {1, 14.5, 1.2}; Box: {18, 1, 0.8} }
+  part_8 : KitMat_crane { Position: {-3.5, 14.5, 0}; Box: {0.8, 1, 11} }
+  part_9 : KitMat_crane { Position: {3.5, 14.5, 0}; Box: {0.8, 1, 11} }
+  part_10 : KitMat_white { Position: {1.5, 13.2, 0}; Box: {2.2, 1.8, 2.8} }
+  part_11 : BunkerMat_screen { Position: {1.5, 13.3, 1.41}; Box: {1.8, 0.8, 0.02} }
+  part_12 : KitMat_metal { Position: {1.5, 10.5, 0}; Box: {0.05, 6, 0.05} }
+  part_13 : KitMat_hazard { Position: {1.5, 7.3, 0}; Box: {0.8, 0.5, 0.5} }
+}
+
+prefab BunkerModel_jetty {
+  part_0 : KitMat_wood { Position: {11, 0.25, 0}; Box: {22, 0.14, 2.6} }
+  part_1 : KitMat_wood { Position: {0.5, -4.35, -1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_2 : KitMat_wood { Position: {0.5, -4.35, 1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_3 : KitMat_wood { Position: {5.5, -4.35, -1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_4 : KitMat_wood { Position: {5.5, -4.35, 1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_5 : KitMat_wood { Position: {10.5, -4.35, -1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_6 : KitMat_wood { Position: {10.5, -4.35, 1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_7 : KitMat_wood { Position: {15.5, -4.35, -1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_8 : KitMat_wood { Position: {15.5, -4.35, 1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_9 : KitMat_wood { Position: {21.5, -4.35, -1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+  part_10 : KitMat_wood { Position: {21.5, -4.35, 1.2}; Cylinder: {segments: 7, length: 9.3, radius: 0.14} }
+}
+
+prefab BunkerModel_rowboat {
+  part_0 : KitMat_wood { Position: {0, 0, 0}; Box: {1.5, 0.5, 4} }
+  part_1 : KitMat_crate { Position: {0, 0.26, 0}; Box: {1.3, 0.04, 3.6} }
+}
+
+prefab BunkerModel_camHousing {
+  part_0 : KitMat_machine { Position: {0, 0, 0}; Box: {0.16, 0.13, 0.3} }
+  part_1 : KitMat_steel { Position: {0, 0, -0.17}; Box: {0.09, 0.09, 0.04} }
+  part_2 : KitMat_metal { Position: {0, 0.11, 0.08}; Box: {0.04, 0.12, 0.04} }
+}

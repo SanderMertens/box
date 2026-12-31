@@ -80,6 +80,13 @@ fn cull_test(
         return;
     }
 
+    // Zeroed here rather than trusting the zero initialization of workgroup memory, which this
+    // backend does not always do
+    if (local < 2u) {
+        atomicStore(&masks[local], 0u);
+    }
+    workgroupBarrier();
+
     let at = cull.range.x + c;
     if (kept(chunks[at], local)) {
         atomicOr(&masks[local / 32u], 1u << (local % 32u));

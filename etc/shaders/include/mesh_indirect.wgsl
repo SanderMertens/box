@@ -12,19 +12,22 @@ struct Indirect {
 };
 
 // Ambient light of the view in a direction: the SH of its environment with BOX_ENVIRONMENT,
-// else the hemisphere ambient of its scene.
+// else the hemisphere ambient of its scene; inside a sector of a portal-room scene the ambient of
+// the sector (ambient_sector).
 fn view_ambient(dir: vec3f) -> vec3f {
+    var scene = mix(view.ambient_ground.rgb, view.ambient_sky.rgb, dir.y * 0.5 + 0.5);
 #ifdef BOX_ENVIRONMENT
-    return ambient(dir);
-#else
-    return mix(view.ambient_ground.rgb, view.ambient_sky.rgb, dir.y * 0.5 + 0.5);
+    scene = ambient(dir);
 #endif
+
+    return ambient_sector(dir, scene);
 }
 
-// Whether the fragments sample the probe volume of the view.
+// Whether the fragment samples the probe volume of the view, which holds the light of the sectors
+// in the place of the outdoors.
 fn view_samples_volume() -> bool {
 #ifdef BOX_BAKED
-    return volume.size.w != 0u;
+    return volume.size.w != 0u && sector_shown(0.0);
 #else
     return false;
 #endif
@@ -158,7 +161,157 @@ fn volume_irradiance(world: vec3f, n: vec3f, spec: vec3f) -> Indirect {
         volume_resolve(specular, total, reach, spec));
 }
 #endif
+
+// Distance moments of a texel of the map of a probe of the sector grid, as visibility_moments.
+fn sector_visibility_moments(index: u32, x: i32, y: i32) -> vec2f {
+    var tx = x;
+    var ty = y;
+    if (tx < 0 || tx >= VISIBILITY_SIZE) {
+        tx = clamp(tx, 0, VISIBILITY_SIZE - 1);
+        ty = VISIBILITY_SIZE - 1 - ty;
+    }
+
+    if (ty < 0 || ty >= VISIBILITY_SIZE) {
+        ty = clamp(ty, 0, VISIBILITY_SIZE - 1);
+        tx = VISIBILITY_SIZE - 1 - tx;
+    }
+
+    let texels = u32(VISIBILITY_SIZE * VISIBILITY_SIZE);
+    let texel = index * texels + u32(tx + ty * VISIBILITY_SIZE);
+    return unpack2x16float(sector_probe_visibility[texel]);
+}
+
+// Chance that a probe of the sector grid sees a point, as visibility_from, from an offset in the
+// grid frame, in which its map was captured.
+fn sector_visibility_from(index: u32, offset: vec3f) -> f32 {
+    let len = length(offset);
+    let dist = len / sector_volume.origin.w;
+    let t = octahedral_uv(offset / max(len, 1e-6)) * f32(VISIBILITY_SIZE) - 0.5;
+    let i = vec2i(floor(t));
+    let f = t - floor(t);
+    let m00 = sector_visibility_moments(index, i.x, i.y);
+    let m10 = sector_visibility_moments(index, i.x + 1, i.y);
+    let m01 = sector_visibility_moments(index, i.x, i.y + 1);
+    let m11 = sector_visibility_moments(index, i.x + 1, i.y + 1);
+    let m = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
+    if (len <= 1e-6 || dist <= m.x) {
+        return 1.0;
+    }
+
+    let variance = max(m.y - m.x * m.x, VISIBILITY_VARIANCE);
+    let delta = dist - m.x;
+    let p = variance / (variance + delta * delta);
+    return p * p * p;
+}
+
+// Irradiance of the sector grid at a world position, blended from its 8 probes as
+// volume_irradiance blends those of the volume, in the frame of the grid: its probes were
+// captured along the axes of the mover that carries it.
+fn sector_irradiance(world: vec3f, n_world: vec3f, spec_world: vec3f) -> Indirect {
+    let at = sector_grid_point(world);
+    let n = sector_grid_direction(n_world);
+    let spec = sector_grid_direction(spec_world);
+    let size = sector_volume.size.xyz;
+    let spacing = sector_volume.origin.w;
+    let g = clamp((at - sector_volume.origin.xyz) / spacing, vec3f(0.0), vec3f(size - 1u));
+    let base = min(vec3u(floor(g)), max(size, vec3u(2u)) - 2u);
+    let t = clamp(g - vec3f(base), vec3f(0.0), vec3f(1.0));
+    let cells = max(size, vec3u(2u)) - 1u;
+    let cell = base.x + (base.y + base.z * cells.y) * cells.x;
+    let corners = sector_cell_valid[cell >> 2u] >> ((cell & 3u) * 8u);
+    let biased = at + n * (VISIBILITY_BIAS * spacing);
+    var diffuse = vec3f(0.0);
+    var specular = vec3f(0.0);
+    var total = 0.0;
+    var reach = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let o = vec3u(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
+        let p = min(base + o, size - 1u);
+        let index = p.x + (p.y + p.z * size.y) * size.x;
+        let valid = (corners >> i) & 1u;
+        let trilinear = select(1.0 - t, t, o == vec3u(1u));
+        let position = sector_volume.origin.xyz + vec3f(p) * spacing;
+        let to_probe = position - at;
+        let dist = length(to_probe);
+        let reached = volume_reached(n, to_probe, dist, trilinear, valid);
+        if (reached > 0.0) {
+            let w = reached * sector_visibility_from(index, biased - position);
+            let e = sector_grid_probe(index);
+            diffuse += zh3_irradiance(e, n) * w;
+            specular += zh3_irradiance(e, spec) * w;
+            total += w;
+            reach += reached;
+        }
+    }
+
+    return Indirect(volume_resolve(diffuse, total, reach, n_world),
+        volume_resolve(specular, total, reach, spec_world));
+}
+
+// Weight of the sector grid at a world position in x, and in y the sector beyond the portal it
+// fades across there, -1 for none. The captures of a sector grid (View.reflection.z) take it
+// everywhere. A fragment takes it in the sector of the grid, fading over the blend distance from
+// one half on the plane of a portal of the sector, inside the opening only: never through a wall.
+fn sector_grid_weight(world: vec3f) -> vec2f {
+    if (view.reflection.z != 0u) {
+        return vec2f(1.0, -1.0);
+    }
+
+    if (fragment_sector < 0) {
+        return vec2f(0.0, -1.0);
+    }
+
+    let p = sector_grid_point(world);
+    let blend = max(sector_volume.sector.z, 1e-4);
+    let count = min(u32(max(sector_volume.sector.y, 0.0)), 4u);
+    for (var k = 0u; k < count; k++) {
+        let at = k * SECTOR_GRID_PORTAL;
+        let c = sector_volume.portals[at];
+        let r = sector_volume.portals[at + 1u].xyz;
+        let u = sector_volume.portals[at + 2u].xyz;
+        let d = p - c.xyz;
+        let s = dot(d, sector_volume.portals[at + 3u].xyz);
+        let wide = abs(dot(d, r)) <= dot(r, r) + SECTOR_LOOKUP * length(r);
+        let high = abs(dot(d, u)) <= dot(u, u) + SECTOR_LOOKUP * length(u);
+        if (abs(s) < blend && wide && high) {
+            return vec2f(clamp(0.5 + 0.5 * s / blend, 0.0, 1.0), c.w);
+        }
+    }
+
+    return vec2f(select(0.0, 1.0, fragment_sector == i32(sector_volume.sector.x)), -1.0);
+}
+
 #endif
+
+// Whether the fragments sample the sector grid of the view (bake_sector.c).
+fn view_samples_sector() -> bool {
+#ifdef BOX_BAKED
+    return sector_volume.size.w != 0u;
+#else
+    return false;
+#endif
+}
+
+// Ambient light in a direction of a sector of the shading block, as ambient_sector gives it to its
+// fragments: that of the scene for the outdoors and a sector that keeps it.
+fn sector_ambient_of(dir: vec3f, sector: i32) -> vec3f {
+    var scene = mix(view.ambient_ground.rgb, view.ambient_sky.rgb, dir.y * 0.5 + 0.5);
+#ifdef BOX_ENVIRONMENT
+    scene = ambient(dir);
+#endif
+
+    let header = sector_block[0];
+    if (sector <= 0 || header.w == 0.0) {
+        return scene;
+    }
+
+    let record = u32(header.z) + SECTOR_RECORD * u32(sector);
+    if (sector_block[record].x < 0.0) {
+        return scene;
+    }
+
+    return mix(sector_block[record + 3u].rgb, sector_block[record].rgb, dir.y * 0.5 + 0.5);
+}
 
 #ifdef BOX_REFLECTIONS
 // A world direction or offset in the frame of the boxes of a reflection probe.
@@ -196,6 +349,16 @@ fn probe_direction(p: ReflectionProbe, world: vec3f, dir: vec3f) -> vec3f {
     return select(dir, result, dot(result, result) > 1e-8);
 }
 
+// A world direction in the frame of the cubemap of a reflection probe: its axes for a probe a
+// mover carries, whose captures look along them, the world axes for the others.
+fn probe_cube_direction(p: ReflectionProbe, d: vec3f) -> vec3f {
+    if (p.local == 0u) {
+        return d;
+    }
+
+    return probe_local(p, d);
+}
+
 // Irradiance over pi in a direction from the SH of the cubemap slot of a reflection probe.
 fn probe_irradiance(slot: u32, d: vec3f) -> vec3f {
     let at = slot * SH_COEFFICIENTS;
@@ -212,11 +375,11 @@ fn probe_irradiance(slot: u32, d: vec3f) -> vec3f {
 // direction spec, within REFLECTION_NORMALIZE_MIN and REFLECTION_NORMALIZE_MAX, so a dim
 // alcove inside a bright probe does not reflect its bright light.
 fn probe_radiance(p: ReflectionProbe, world: vec3f, spec: vec3f, mip: f32, grid: vec3f) -> vec3f {
-    let d = probe_direction(p, world, normalize(spec));
+    let d = probe_cube_direction(p, probe_direction(p, world, normalize(spec)));
     let radiance = textureSampleLevel(reflection_cubes, reflection_sampler, d, p.slot, mip).rgb;
 #ifdef BOX_BAKED
     if (view_samples_volume()) {
-        let own = luminance(probe_irradiance(p.slot, spec));
+        let own = luminance(probe_irradiance(p.slot, probe_cube_direction(p, spec)));
         let scale = luminance(grid) / max(own, 1e-4);
         return radiance * clamp(scale, REFLECTION_NORMALIZE_MIN, REFLECTION_NORMALIZE_MAX);
     }
@@ -259,10 +422,10 @@ fn environment_radiance(spec: vec3f, roughness: f32, grid: vec3f) -> vec3f {
 #endif
 
 // Indirect specular light of the environment of the view (environment_radiance), the fallback
-// for a view without one.
+// for a view without one and inside a sector, as a room does not reflect the sky.
 fn environment_specular(spec: vec3f, roughness: f32, fallback: vec3f) -> vec3f {
 #ifdef BOX_ENVIRONMENT
-    if (view.environment.w > 0.0) {
+    if (view.environment.w > 0.0 && !sector_enclosed()) {
         return environment_radiance(spec, roughness, fallback);
     }
 #endif
@@ -273,7 +436,8 @@ fn environment_specular(spec: vec3f, roughness: f32, fallback: vec3f) -> vec3f {
 #ifndef BOX_LOBES
 // Indirect specular light from the reflection probes of a cluster, in blend order: each one takes
 // its fade weight of the weight still left. The scene probe, last in the probe buffer, takes what
-// is left, else the environment of the view, else the fallback.
+// is left, else the environment of the view outside the sectors, else the fallback: inside a sector
+// its ambient, as a room does not reflect the sky.
 fn reflections(world: vec3f, spec: vec3f, roughness: f32, cluster: u32, fallback: vec3f) -> vec3f {
     let mip = roughness * f32(textureNumLevels(reflection_cubes) - 1u);
     var sum = vec3f(0.0);
@@ -286,7 +450,7 @@ fn reflections(world: vec3f, spec: vec3f, roughness: f32, cluster: u32, fallback
         for (var i = 0u; i < listed && left > REFLECTION_EPSILON; i++) {
             let p = reflection_probes[clusters[first + i]];
             let w = probe_fade(p, world) * left * f32(p.ready);
-            if (w > 0.0) {
+            if (w > 0.0 && sector_shown(p.axes[0].w)) {
                 sum += probe_radiance(p, world, spec, mip, fallback) * w;
                 left -= w;
             }
@@ -296,7 +460,9 @@ fn reflections(world: vec3f, spec: vec3f, roughness: f32, cluster: u32, fallback
     if (left > REFLECTION_EPSILON) {
         let last = view.reflection.x - 1u;
         var rest = fallback;
-        if (view.reflection.x > view.grid.w && reflection_probes[last].ready != 0u) {
+        if (view.reflection.x > view.grid.w && reflection_probes[last].ready != 0u &&
+            sector_shown(reflection_probes[last].axes[0].w))
+        {
             rest = scene_probe_radiance(reflection_probes[last], world, spec, mip, fallback);
         } else {
             rest = environment_specular(spec, roughness, fallback);
@@ -319,6 +485,21 @@ fn indirect_light(world: vec3f, n: vec3f, spec: vec3f, roughness: f32, cluster: 
 #ifdef BOX_BAKED
     if (view_samples_volume()) {
         e = volume_irradiance(world, n, spec);
+    }
+#endif
+
+#ifdef BOX_BAKED
+    if (view_samples_sector()) {
+        let w = sector_grid_weight(world);
+        if (w.x > 0.0) {
+            let a = sector_irradiance(world, n, spec);
+            var rest = e;
+            if (w.y >= 0.0 && !view_samples_volume()) {
+                rest = Indirect(sector_ambient_of(n, i32(w.y)), sector_ambient_of(spec, i32(w.y)));
+            }
+
+            e = Indirect(mix(rest.diffuse, a.diffuse, w.x), mix(rest.specular, a.specular, w.x));
+        }
     }
 #endif
 
@@ -537,7 +718,7 @@ fn reflections_lobes(world: vec3f, spec: vec3f, roughness: f32, fallback: vec3f,
         for (var i = 0u; i < listed && left > REFLECTION_EPSILON; i++) {
             let p = reflection_probes[clusters[first + i]];
             let w = probe_fade(p, world) * left * f32(p.ready);
-            if (w > 0.0) {
+            if (w > 0.0 && sector_shown(p.axes[0].w)) {
                 sum += probe_radiance(p, world, spec, mip, fallback) * w;
                 if (coat) {
                     sum_coat += probe_radiance(p, world, spec_coat, mip_coat, coat_fallback) * w;
@@ -551,7 +732,9 @@ fn reflections_lobes(world: vec3f, spec: vec3f, roughness: f32, fallback: vec3f,
         let last = view.reflection.x - 1u;
         var rest = fallback;
         var rest_coat = coat_fallback;
-        if (view.reflection.x > view.grid.w && reflection_probes[last].ready != 0u) {
+        if (view.reflection.x > view.grid.w && reflection_probes[last].ready != 0u &&
+            sector_shown(reflection_probes[last].axes[0].w))
+        {
             rest = scene_probe_radiance(reflection_probes[last], world, spec, mip, fallback);
             if (coat) {
                 rest_coat = scene_probe_radiance(reflection_probes[last], world, spec_coat,
@@ -580,6 +763,35 @@ fn indirect_lobes(world: vec3f, n: vec3f, spec: vec3f, roughness: f32, cluster: 
 #ifdef BOX_BAKED
     if (view_samples_volume()) {
         e = volume_lobes(world, n, spec, back, nc, spec_coat, coat);
+    }
+#endif
+
+#ifdef BOX_BAKED
+    if (view_samples_sector()) {
+        let w = sector_grid_weight(world);
+        if (w.x > 0.0) {
+            var rest = e;
+            if (w.y >= 0.0 && !view_samples_volume()) {
+                let o = i32(w.y);
+                rest = IndirectLobes(sector_ambient_of(n, o), sector_ambient_of(spec, o),
+                    sector_ambient_of(-n, o), sector_ambient_of(spec_coat, o));
+            }
+
+            let a = sector_irradiance(world, n, spec);
+            var a_back = rest.back;
+            var a_coat = rest.coat;
+            if (back) {
+                a_back = sector_irradiance(world, -n, -n).diffuse;
+            }
+
+            if (coat) {
+                a_coat = sector_irradiance(world, nc, spec_coat).specular;
+            }
+
+            e = IndirectLobes(mix(rest.diffuse, a.diffuse, w.x),
+                mix(rest.specular, a.specular, w.x), mix(rest.back, a_back, w.x),
+                mix(rest.coat, a_coat, w.x));
+        }
     }
 #endif
 

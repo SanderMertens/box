@@ -327,6 +327,39 @@ void Ride_boat_falls_into_the_water(void) {
     }
 }
 
+void Ride_impacts_and_splashes(void) {
+    for (int32_t i = 0; i < RIDE_RATES; i ++) {
+        /* Onto the floor, where it then lies still */
+        ecs_world_t *world = ride_world(0);
+        ecs_entity_t e = ride_body(world, 3.25, (vec3){ 0.5f, 0.5f, 0.5f }, 250);
+        ecs_add(world, e, BodyImpacts);
+        ride_run(world, ride_rates[i], 5);
+        const BodyImpacts *hits = ecs_get(world, e, BodyImpacts);
+        test_int(hits->hits, 1);
+        test_int(hits->splashes, 0);
+        test_assert(fabsf(hits->hit_speed - sqrtf(2 * 9.81f * 3)) < 0.5f);
+        ecs_fini(world);
+
+        /* Into the water: it may leap out and fall back, but floating it makes no splash */
+        world = ride_world(-20);
+        e = ride_body(world, 5.25, (vec3){ 0.5f, 0.5f, 0.5f }, 250);
+        ecs_set(world, e, Buoyancy, { .size = { 0.5f, 0.5f, 0.5f }, .drag = { 2, 4, 2 } });
+        ecs_add(world, e, BodyImpacts);
+        ride_run(world, ride_rates[i], 1.2f);
+        hits = ecs_get(world, e, BodyImpacts);
+        test_int(hits->hits, 0);
+        test_int(hits->splashes, 1);
+        test_assert(fabsf(hits->splash_speed - sqrtf(2 * 9.81f * 5)) < 1);
+        ride_run(world, ride_rates[i], 10);
+        int32_t splashes = ecs_get(world, e, BodyImpacts)->splashes;
+        test_assert(splashes < 6);
+        ride_run(world, ride_rates[i], 5);
+        test_int(ecs_get(world, e, BodyImpacts)->splashes, splashes);
+        test_int(ecs_get(world, e, BodyImpacts)->hits, 0);
+        ecs_fini(world);
+    }
+}
+
 void Ride_wet_propeller_needs_water(void) {
     ecs_world_t *world = ride_world(5);
     ecs_entity_t boat = ride_boat(world, 5.4);
@@ -880,6 +913,57 @@ void Ride_fast_bike_steers_by_lean(void) {
         ride_run(world, rate, 1.5f);
         test_assert(fabsf(ride_lean(world, e)) < 0.05f);
         test_assert(fabsf(ride_steered(world, e)) < 0.03f);
+        ecs_fini(world);
+    }
+}
+
+void Ride_four_rotors_fly_and_turn(void) {
+    for (int32_t i = 0; i < RIDE_RATES; i ++) {
+        int32_t rate = ride_rates[i];
+        ecs_world_t *world = ride_world(0);
+        ecs_entity_t e = ride_body(world, 5, (vec3){ 0.7f, 0.2f, 0.7f }, 31);
+        vec3 axis;
+        for (int32_t k = 0; k < 4; k ++) {
+            float x = k & 1 ? 0.42f : -0.42f, z = k & 2 ? 0.42f : -0.42f;
+            ride_rotor(world, e, (vec3){ x, 0.115f, z }, 0, &(Rotor){ .radius = 0.2f,
+                .chord = 0.04f, .blades = 2, .spin = x * z > 0 ? 500.0f : -500.0f,
+                .pitch = 0.105f, .drag = 0.02f });
+        }
+
+        ecs_set(world, e, RotorPilot, {
+            .speed = 3.2f, .climb = 2, .tilt = 0.4f, .turn = 3, .quick = 3 });
+
+        /* It hovers, gets to its speed within a second and a half and stops as fast */
+        ecs_set(world, e, DriveControls, { .driven = 1 });
+        ride_run(world, rate, 3);
+        test_assert(fabs(ecs_get(world, e, Position)->y - 5) < 0.8);
+        ecs_set(world, e, DriveControls, { .move = 1, .driven = 1 });
+        ride_run(world, rate, 1.51f);
+        test_assert(ecs_get(world, e, RigidBody)->velocity[2] > 2.8f);
+        ecs_set(world, e, DriveControls, { .driven = 1 });
+        ride_run(world, rate, 1.51f);
+        test_assert(fabsf(ecs_get(world, e, RigidBody)->velocity[2]) < 0.8f);
+
+        /* It turns to either side by the drag of its blades and keeps its height and place */
+        const Position at = *ecs_get(world, e, Position);
+        for (int32_t way = 1; way >= -1; way -= 2) {
+            ecs_set(world, e, DriveControls, { .turn = (float)way, .driven = 1 });
+            ride_run(world, rate, 1.01f);
+            test_assert((float)way * ecs_get(world, e, RigidBody)->angular_velocity[1] > 1);
+            ecs_set(world, e, DriveControls, { .driven = 1 });
+            ride_run(world, rate, 3);
+            test_assert(fabsf(ecs_get(world, e, RigidBody)->angular_velocity[1]) < 0.5f);
+        }
+
+        const Position *p = ecs_get(world, e, Position);
+        test_assert(fabs(p->y - at.y) < 1.2);
+        test_assert(hypot(p->x - at.x, p->z - at.z) < 1.5);
+        ride_axis(world, e, 1, axis);
+        test_assert(axis[1] > 0.99f);
+
+        ecs_set(world, e, DriveControls, { .lift = 1, .driven = 1 });
+        ride_run(world, rate, 2.01f);
+        test_assert(ecs_get(world, e, RigidBody)->velocity[1] > 1.5f);
         ecs_fini(world);
     }
 }

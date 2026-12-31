@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <dirent.h>
+#include "../../../dirent_test.h"
 #include "../../../../src/posix.h"
 #include "render.h"
 #include <box_render_null.h>

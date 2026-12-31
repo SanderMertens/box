@@ -64,6 +64,17 @@ extern ECS_DECLARE(Clicked);
  */
 extern ECS_TAG_DECLARE(PointerIgnore);
 
+/** Keeps an entity where the captured cursor hits its panel, the nearest Interactive or InputBlocker
+ * ancestor, such as an arrow on a console screen in the 3D scene.
+ *
+ * While Mouse.captured and the pointer events go to the panel or a child of it, the x and y of its
+ * Position follow the ray of the cursor through the camera as the frame draws it, and its z stays.
+ * Else it is Disabled: a free cursor shows the place itself. Give it Ignore, so that it is not what
+ * the pointer hits, and in a layout a parent with DirectionNone, so that the layout does not place
+ * it.
+ */
+extern ECS_TAG_DECLARE(PointerFollow);
+
 /** Added to the entity the pointer events go to while the cursor is over it.
  *
  * While a button holds a capture it stays on the captured entity, whatever is under the cursor. */
@@ -115,6 +126,17 @@ ECS_STRUCT(Cursor, {
     PointerCursor shape; /**< Shape over the element, CursorDefault by default */
 });
 
+/** Limits how far from the camera an element and everything under it can be picked, such as a
+ * console screen in the 3D scene that is used within arm's reach: PickRange: {distance: 3}.
+ *
+ * A hit further along the ray than distance is no hit, so the ray goes on to what is behind it
+ * and the element gets no events from there. The nearest PickRange on the path from the hit up
+ * to the root counts; 0 or less sets no limit.
+ */
+ECS_STRUCT(PickRange, {
+    float distance;       /**< Greatest distance of a hit from the near plane of the camera */
+});
+
 /** What the cursor picked, a singleton written by the engine and read only for applications */
 ECS_STRUCT(PickStatus, {
     ecs_entity_t target;  /**< Entity the pointer events go to, 0 for box.input.screen */
@@ -125,7 +147,8 @@ ECS_STRUCT(PickStatus, {
     ecs_entity_t hit_view; /**< View whose ray found hit */
     vec3 point;           /**< Hit position of hit in its scene */
     float distance;       /**< Distance of point from the near plane of the view */
-    vec2 cursor;          /**< Cursor in window points the pick was made at */
+    vec2 cursor;          /**< Cursor in window points the pick was made at, the middle of the
+                           *   window while Mouse.captured */
     ecs_entity_t captured; /**< Entity that captured the pointer with a press, 0 for none */
     vec2 drag;            /**< Cursor movement since the press while captured, else 0 */
     PointerCursor shape;  /**< Shape of the pointer cursor, from the Cursor on the path of target */
@@ -209,7 +232,9 @@ bool box_view_cursor_ray(
     vec3 dir);
 
 /** Find what a ray hits in a scene as picking finds it: shapes by their triangles, UI elements
- * by their area, disabled entities and the subtree of ignore passed through.
+ * by their area, disabled entities and the subtree of ignore passed through. In a scene with
+ * sectors the ray starts in the sector ignore carries (InSector), else in the one that holds it,
+ * and hits only what the sectors it passes portals into own.
  *
  * @param world The world
  * @param scene The scene, 0 for the default scene

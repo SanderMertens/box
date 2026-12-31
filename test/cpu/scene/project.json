@@ -12,6 +12,7 @@
         "include": [
             "../../../src/render",
             "../../../src/spatial",
+            "../../../src/portal",
             "../../../src/texture",
             "../../../src/terrain",
             "../../../src/pcg"
@@ -92,7 +93,8 @@
                     "fence_gate_and_bridge",
                     "bridge_at_sample_boundary",
                     "fence_contacts",
-                    "script_editor"
+                    "script_editor",
+                    "cutout_follows_body"
                 ]
             },
             {
@@ -183,7 +185,9 @@
                     "idle_update_visits_nothing",
                     "static_revision",
                     "overlap_shapes",
-                    "shape_owner"
+                    "sector_only",
+                    "shape_owner",
+                    "mover_searched_between_updates"
                 ]
             },
             {
@@ -192,7 +196,8 @@
                     "hidden_from_shape_queries",
                     "follow_bounds_and_moves",
                     "delete_disabled_element",
-                    "follow_moving_mover"
+                    "follow_moving_mover",
+                    "many_on_a_turned_mover"
                 ]
             },
             {
@@ -258,6 +263,16 @@
                 ]
             },
             {
+                "id": "Layer",
+                "testcases": [
+                    "camera_divides_position",
+                    "camera_keeps_rotation_and_lens",
+                    "proxy_shrinks",
+                    "children_follow_same_frame",
+                    "no_source_stays"
+                ]
+            },
+            {
                 "id": "ChunkGrid",
                 "testcases": [
                     "rings",
@@ -281,6 +296,15 @@
                     "budget_ms_keeps_returning_cells",
                     "idle_no_work",
                     "walk_matches_every_frame"
+                ]
+            },
+            {
+                "id": "ScriptTemplate",
+                "testcases": [
+                    "shared_children_instantiated",
+                    "delete_instance_with_shared_children",
+                    "delete_parent_with_shared_children",
+                    "fini_with_shared_children"
                 ]
             },
             {

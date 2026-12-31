@@ -1,12 +1,13 @@
 /**
  * @file movement/movement.c
- * @brief Integrates Velocity and AngularVelocity into Position and Rotation, and moves
- * PathFollow entities along their Path3D.
+ * @brief Integrates Velocity and AngularVelocity into Position and Rotation, moves
+ * PathFollow entities along their Path3D and pans Pan entities (pan.c).
  */
 
 #define BOX_MOVEMENT_IMPL
 #include <box.h>
 #include <math.h>
+#include "pan.h"
 
 /** Followers whose missing path was logged, the context of the PathFollow system */
 typedef struct box_path_follow_errors_t {
@@ -254,6 +255,7 @@ void BoxMovementImport(
     ECS_META_COMPONENT(world, AngularVelocity);
     ECS_META_COMPONENT(world, PathFollowMode);
     ECS_META_COMPONENT(world, PathFollow);
+    ECS_META_COMPONENT(world, Pan);
     ECS_META_COMPONENT(world, Parallax);
     ECS_META_COMPONENT(world, ParallaxScroll);
     ecs_singleton_add(world, ParallaxScroll);
@@ -264,8 +266,12 @@ void BoxMovementImport(
     ecs_add_pair(world, ecs_id(AngularVelocity), EcsWith, ecs_id(Rotation));
     ecs_add_pair(world, ecs_id(PathFollow), EcsWith, DynamicTransform);
     ecs_add_pair(world, ecs_id(PathFollow), EcsWith, ecs_id(Position));
+    ecs_add_pair(world, ecs_id(Pan), EcsWith, DynamicTransform);
+    ecs_add_pair(world, ecs_id(Pan), EcsWith, ecs_id(Rotation));
     ecs_add_pair(world, ecs_id(Parallax), EcsWith, DynamicTransform);
     ecs_add_pair(world, ecs_id(Parallax), EcsWith, ecs_id(Position));
+
+    box_movement_pan_import(world);
 
     ecs_system(world, {
         .entity = ecs_entity(world, { .name = "IntegrateVelocity" }),

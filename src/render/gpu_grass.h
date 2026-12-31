@@ -694,6 +694,8 @@ typedef enum box_gpu_grass_phase_t {
  * @param v The view
  * @param format Format of the color target
  * @param phase Which of the blades it draws, box_gpu_grass_phase_t
+ * @param portal Whether the blades draw only where the stencil holds the portal region of the
+ * stencil reference the caller set (box_gpu_portal_stencil_test of the outdoors)
  * @return Whether a blade draw was recorded
  */
 bool box_gpu_grass_draw(
@@ -702,7 +704,8 @@ bool box_gpu_grass_draw(
     const box_render_packet_t *packet,
     const box_render_view_t *v,
     WGPUTextureFormat format,
-    int32_t phase);
+    int32_t phase,
+    bool portal);
 
 #endif
 

@@ -4,7 +4,7 @@
  *
  * The leaf of a mover answers for the mover, unless a ray asks for shapes: it then walks the
  * tree over its shapes in its frame, placed by the frame, and tests the shapes it reaches from
- * their world transforms. A mover with few shapes tests them one by one.
+ * their world transforms. The leaf of its UI elements always does; few are tested one by one.
  */
 
 #include "index.h"
@@ -27,10 +27,11 @@ typedef struct box_spatial_walk_t {
     float radius;                     /**< Radius of a sphere query */
     const ecs_world_t *world;         /**< The world */
     const box_spatial_t *index;       /**< The index */
-    const box_spatial_mover_t *mover; /**< Mover whose tree a walk is in */
+    const box_spatial_group_t *group; /**< Group of a mover whose tree a walk is in */
+    const box_sector_scope_t *sector; /**< Sector of a shape query, NULL for everything */
 } box_spatial_walk_t;
 
-/** Test whether a ray hits the bounds of an entity and the filter of the ray accepts it.
+/** Test whether a ray hits the bounds of an entity that its sector holds and its filter accepts.
  *
  * @param w The walk
  * @param e The entity
@@ -46,7 +47,8 @@ static bool box_spatial_ray_bounds(
     const vec3 max,
     float *t)
 {
-    bool result = box_bvh_ray_box(&w->ray, min, max, w->reach, t);
+    bool result = box_bvh_ray_box(&w->ray, min, max, w->reach, t) &&
+        box_sector_scope_admits(w->world, &w->desc->sector, e);
     if (result && w->desc->filter) {
         result = w->desc->filter(w->desc->ctx, e, t) && *t <= w->reach;
     }
@@ -78,10 +80,10 @@ static void box_spatial_ray_keep(
     }
 }
 
-/** Test a shape under a mover against a ray, from its world transform, and keep it on a hit.
+/** Test a member of a mover against a ray, from its world transform, and keep it on a hit.
  *
  * @param w The walk
- * @param member The shape
+ * @param member The member
  */
 static void box_spatial_ray_member(
     box_spatial_walk_t *w,
@@ -97,9 +99,9 @@ static void box_spatial_ray_member(
     }
 }
 
-/** Test a shape the walk of the tree of a mover reached against a ray.
+/** Test a member the walk of the tree of a mover reached against a ray.
  *
- * @param item The index of the shape in the mover
+ * @param item The index of the member in its group
  * @param ctx The walk
  * @return true to keep walking
  */
@@ -108,28 +110,31 @@ static bool box_spatial_visit_member(
     void *ctx)
 {
     box_spatial_walk_t *w = ctx;
-    box_spatial_ray_member(w, ecs_vec_get_t(&w->mover->members, box_spatial_member_t, item));
+    box_spatial_ray_member(w, ecs_vec_get_t(&w->group->members, box_spatial_member_t, item));
 
     return true;
 }
 
-/** Test the shapes under a mover whose leaf a ray hit, nearest first through the tree of the
- * mover, so a filter that shortens the reach skips the rest, or one by one without a tree.
+/** Test the members of a mover whose leaf a ray hit, nearest first through the tree of their
+ * group, so a filter that shortens the reach skips the rest, or one by one without a tree.
  *
  * @param w The walk
  * @param mover The slot of the mover
+ * @param group The group whose leaf it is
  */
 static void box_spatial_ray_mover(
     box_spatial_walk_t *w,
-    int32_t mover)
+    int32_t mover,
+    int32_t group)
 {
     const box_bvh_t *tree = box_spatial_mover_tree(
-        ECS_CONST_CAST(box_spatial_t*, w->index), mover);
+        ECS_CONST_CAST(box_spatial_t*, w->index), mover, group);
     const box_spatial_mover_t *m = box_spatial_mover(w->index, mover);
-    const box_spatial_member_t *members = ecs_vec_first(&m->members);
-    int32_t i, count = ecs_vec_count(&m->members);
+    const box_spatial_group_t *g = &m->groups[group];
+    const box_spatial_member_t *members = ecs_vec_first(&g->members);
+    int32_t i, count = ecs_vec_count(&g->members);
     if (tree) {
-        w->mover = m;
+        w->group = g;
         box_bvh_ray_placed(tree, &m->pose, &w->ray, &w->reach,
             box_spatial_visit_member, w);
     } else {
@@ -152,14 +157,15 @@ static bool box_spatial_ray_item(
     float *t)
 {
     const box_spatial_item_t *it = box_spatial_item(w->scene, item);
-    bool result = false;
+    bool elements = it->tree == BOX_SPATIAL_UI, result = false;
     if (it->disabled) {
         goto done;
     }
 
-    if (it->mover >= 0 && w->desc->shapes) {
+    if (it->mover >= 0 && (w->desc->shapes || elements)) {
         if (box_bvh_ray_box(&w->ray, it->min, it->max, w->reach, t)) {
-            box_spatial_ray_mover(w, it->mover);
+            box_spatial_ray_mover(w, it->mover,
+                elements ? BOX_SPATIAL_ELEMENTS : BOX_SPATIAL_SHAPES);
         }
     } else {
         result = box_spatial_ray_bounds(w, it->entity, it->min, it->max, t);
@@ -252,7 +258,7 @@ static bool box_spatial_ray_walk(
 }
 
 /** Hit the height fields of the terrains of the scene of a ray, the terrain entity standing
- * for its tiles, after the filter of the ray accepts it.
+ * for its tiles, when the sector of the ray holds it and its filter accepts it.
  *
  * @param world The world
  * @param ray The ray
@@ -267,6 +273,7 @@ static void box_spatial_ray_terrain(
     float t = 0;
     if (box_terrain_ray(world, ray->scene, ray->origin, ray->dir,
         w->reach < FLT_MAX ? w->reach : 0, &terrain, &t) &&
+        box_sector_scope_admits(world, &ray->sector, terrain) &&
         (!ray->filter || ray->filter(ray->ctx, terrain, &t)) && t <= w->reach)
     {
         box_spatial_ray_keep(w, terrain, t);
@@ -433,13 +440,13 @@ bool box_spatial_bounds(
     bool result = false;
     if (p && p->mover >= 0) {
         m = box_spatial_mover(index, p->mover);
-        box_spatial_member_bounds(world,
-            ecs_vec_get_t(&m->members, box_spatial_member_t, p->member), min, max);
+        box_spatial_member_bounds(world, ecs_vec_get_t(
+            &m->groups[p->ui].members, box_spatial_member_t, p->member), min, max);
         in = m->scene;
-        result = m->item >= 0;
+        result = m->groups[p->ui].item >= 0;
     } else if (!p && index && box_spatial_mover_slot(index, e) >= 0) {
         m = box_spatial_mover(index, box_spatial_mover_slot(index, e));
-        item = m->item;
+        item = m->groups[BOX_SPATIAL_SHAPES].item;
         in = m->scene;
     }
 
@@ -504,10 +511,12 @@ typedef struct box_spatial_expand_t {
     const float *max;                 /**< Maximum corner of the box */
     ecs_vec_t *out;                   /**< Receives the shapes */
     int32_t count;                    /**< Shapes appended */
+    const box_sector_scope_t *sector; /**< Sector of the shapes, NULL for everything */
     bool shapes;                      /**< out holds box_spatial_shape_t, else ecs_entity_t */
 } box_spatial_expand_t;
 
-/** Append a shape under a mover when its world bounds overlap the box of an expansion.
+/** Append a shape under a mover when its world bounds overlap the box of an expansion and its
+ * sector holds it.
  *
  * @param item The index of the shape in the mover
  * @param ctx The expansion
@@ -519,11 +528,13 @@ static bool box_spatial_visit_expand(
 {
     box_spatial_expand_t *x = ctx;
     const box_spatial_member_t *member = ecs_vec_get_t(
-        &x->mover->members, box_spatial_member_t, item);
+        &x->mover->groups[BOX_SPATIAL_SHAPES].members, box_spatial_member_t, item);
     vec3 lo, hi;
     if (member->entity && !member->disabled) {
         box_spatial_member_bounds(x->world, member, lo, hi);
-        if (box_bvh_box_box(lo, hi, x->min, x->max)) {
+        if (box_bvh_box_box(lo, hi, x->min, x->max) &&
+            (!x->sector || box_sector_scope_admits(x->world, x->sector, member->entity)))
+        {
             if (x->shapes) {
                 box_spatial_shape_t *s = ecs_vec_append_t(NULL, x->out, box_spatial_shape_t);
                 s->entity = member->entity;
@@ -580,6 +591,7 @@ static int box_spatial_item_compare(
  * @param slot The slot of the mover
  * @param min Minimum corner of the box
  * @param max Maximum corner of the box
+ * @param sector Sector of the shapes, NULL for everything
  * @param result Vector the shapes are appended to
  * @param shapes Append box_spatial_shape_t, else ecs_entity_t
  * @return Number of shapes appended
@@ -590,13 +602,15 @@ static int32_t box_spatial_expand_mover(
     int32_t slot,
     const vec3 min,
     const vec3 max,
+    const box_sector_scope_t *sector,
     ecs_vec_t *result,
     bool shapes)
 {
-    const box_bvh_t *tree = box_spatial_mover_tree(index, slot);
+    const box_bvh_t *tree = box_spatial_mover_tree(index, slot, BOX_SPATIAL_SHAPES);
     const box_spatial_mover_t *m = box_spatial_mover(index, slot);
     box_spatial_expand_t x = {
-        .world = world, .mover = m, .min = min, .max = max, .out = result, .shapes = shapes
+        .world = world, .mover = m, .min = min, .max = max, .sector = sector, .out = result,
+        .shapes = shapes
     };
     int32_t i;
     if (tree) {
@@ -614,7 +628,7 @@ static int32_t box_spatial_expand_mover(
             box_spatial_visit_expand(items[i], &x);
         }
     } else {
-        for (i = 0; i < ecs_vec_count(&m->members); i ++) {
+        for (i = 0; i < ecs_vec_count(&m->groups[BOX_SPATIAL_SHAPES].members); i ++) {
             box_spatial_visit_expand(i, &x);
         }
     }
@@ -634,7 +648,7 @@ int32_t box_spatial_expand_box(
     int32_t count = 0;
     vec3 lo, hi;
     if (slot >= 0) {
-        count = box_spatial_expand_mover(world, index, slot, min, max, result, false);
+        count = box_spatial_expand_mover(world, index, slot, min, max, NULL, result, false);
     } else if (box_spatial_bounds(world, e, NULL, lo, hi) && box_bvh_box_box(lo, hi, min, max)) {
         *ecs_vec_append_t(NULL, result, ecs_entity_t) = e;
         count ++;
@@ -643,8 +657,8 @@ int32_t box_spatial_expand_box(
     return count;
 }
 
-/** Append the shapes of an item whose bounds overlap the box of the walk: the item, or the
- * shapes under the mover it is the leaf of.
+/** Append the shapes of an item whose bounds overlap the box of the walk and that its sector
+ * holds: the item, or the shapes under the mover it is the leaf of.
  *
  * @param item The item
  * @param ctx The walk
@@ -662,8 +676,8 @@ static bool box_spatial_visit_shapes(
 
     if (it->mover >= 0) {
         w->count += box_spatial_expand_mover(w->world, ECS_CONST_CAST(box_spatial_t*, w->index),
-            it->mover, w->min, w->max, w->out, true);
-    } else {
+            it->mover, w->min, w->max, w->sector, w->out, true);
+    } else if (!w->sector || box_sector_scope_admits(w->world, w->sector, it->entity)) {
         box_spatial_shape_t *s = ecs_vec_append_t(NULL, w->out, box_spatial_shape_t);
         s->entity = it->entity;
         glm_vec3_copy(ECS_CONST_CAST(float*, it->shape_min), s->min);
@@ -682,6 +696,7 @@ int32_t box_spatial_overlap_shapes(
     ecs_entity_t scene,
     const vec3 min,
     const vec3 max,
+    const box_sector_scope_t *sector,
     ecs_vec_t *result)
 {
     const box_spatial_t *index = box_spatial_of(world);
@@ -691,7 +706,8 @@ int32_t box_spatial_overlap_shapes(
         .min = min,
         .max = max,
         .world = world,
-        .index = index
+        .index = index,
+        .sector = sector
     };
     int32_t i;
     for (i = 0; w.scene && i < BOX_SPATIAL_UI; i ++) {
@@ -714,9 +730,10 @@ bool box_spatial_shape_of(
     const float *min = NULL, *max = NULL;
     box_spatial_solid_t solid = BoxSpatialSolidBox;
     ecs_entity_t owner = 0;
-    if (p && p->mover >= 0) {
+    if (p && p->mover >= 0 && !p->ui) {
+        const box_spatial_mover_t *mover = box_spatial_mover(index, p->mover);
         const box_spatial_member_t *m = ecs_vec_get_t(
-            &box_spatial_mover(index, p->mover)->members, box_spatial_member_t, p->member);
+            &mover->groups[BOX_SPATIAL_SHAPES].members, box_spatial_member_t, p->member);
         min = m->shape_min;
         max = m->shape_max;
         solid = m->solid;
@@ -862,7 +879,7 @@ static bool box_spatial_mover_box(
     bool result = true;
     if (item != BOX_BVH_NULL) {
         const box_spatial_member_t *member = ecs_vec_get_t(
-            &w->mover->members, box_spatial_member_t, item);
+            &w->mover->groups[BOX_SPATIAL_SHAPES].members, box_spatial_member_t, item);
         if (!member->entity || member->disabled) {
             goto done;
         }
@@ -891,11 +908,11 @@ int32_t box_spatial_mover_walk(
 
     for (i = 0; i < count; i ++) {
         const box_spatial_mover_t *m = box_spatial_mover(index, i);
-        if (!m->entity || m->item < 0 || m->scene != s->entity) {
+        if (!m->entity || m->groups[BOX_SPATIAL_SHAPES].item < 0 || m->scene != s->entity) {
             continue;
         }
 
-        const box_bvh_t *tree = box_spatial_mover_tree(index, i);
+        const box_bvh_t *tree = box_spatial_mover_tree(index, i, BOX_SPATIAL_SHAPES);
         if (!tree || !mover_visit(m->entity, &m->pose, ctx)) {
             continue;
         }

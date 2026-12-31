@@ -67,7 +67,8 @@ typedef struct box_particle_pool_t {
                              *   the GPU, which they move by when it moves */
     bool has_last;          /**< last_position holds a position */
     bool linger;            /**< ParticleEmitter.linger of the last frame the emitter was seen */
-    bool local;             /**< ParticleEmitter.local its particles were spawned with */
+    box_render_particle_space_t space; /**< Space its particles were spawned in */
+    ecs_entity_t mover;     /**< Mover a BOX_RENDER_PARTICLE_MOVER pool rides */
     bool lingering;         /**< The emitter was deleted and the pool runs out its particles */
     bool orphan;            /**< The emitter lost the record that held the pool */
     uint64_t faded;         /**< Microseconds of stopped frames since the emitter stopped, the

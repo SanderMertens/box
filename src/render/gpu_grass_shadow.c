@@ -212,7 +212,7 @@ uint32_t box_gpu_grass_cascades(
 
         uint32_t mask = box_render_grass_cascades(&e->grass, &v->shadows);
         casters |= mask;
-        const box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->view);
+        const box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->key);
         if (c && c->shadow_recorded && c->shadow_recorded == s->recording) {
             result |= mask;
         }
@@ -243,7 +243,7 @@ bool box_gpu_grass_shadow(
     ecs_map_iter_t it = ecs_map_iter(&s->entities);
     while (ecs_map_next(&it)) {
         box_gpu_grass_entity_t *e = ecs_map_ptr(&it);
-        const box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->view);
+        const box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->key);
         if (!c || c->shadow_recorded != s->recording || !c->shadow_recorded ||
             !(box_render_grass_cascades(&e->grass, &v->shadows) & (1u << cascade)))
         {
@@ -361,7 +361,7 @@ static bool box_gpu_grass_atlas_cull(
             continue;
         }
 
-        box_gpu_grass_cache_t *c = box_gpu_grass_cache(gpu, s, e, v->view);
+        box_gpu_grass_cache_t *c = box_gpu_grass_cache(gpu, s, e, v->key);
         if (!pass) {
             pass = box_gpu_grass_pass(gpu, encoder);
         }
@@ -489,6 +489,10 @@ void box_gpu_grass_atlas(
             (float)tile->size, (float)tile->size, 0.0f, 1.0f);
         wgpuRenderPassEncoderSetScissorRect(pass, (uint32_t)tile->x, (uint32_t)tile->y,
             (uint32_t)tile->size, (uint32_t)tile->size);
+        if (tile->side) {
+            box_gpu_atlas_side(pass, tile);
+        }
+
         if (box_gpu_grass_tile(gpu, s, pass, a->scene, tile, spot, point)) {
             gpu->pending.grass_tiles ++;
         }

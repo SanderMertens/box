@@ -5,6 +5,9 @@
  * A volume is a uniform with its grid, two SH buffers, the validity mask and the visibility
  * maps, bound as group 3 of the forward pass with the probe buffer the view shows. Views
  * without a volume bind a 1x1x1 volume that keeps the hemisphere.
+ *
+ * Group 3 binds a second volume at 4 to 7, the sector grid of the view: the 1x1x1 volume for
+ * none. The group of a volume with a sector grid is kept until a volume is created or freed.
  */
 
 #include "gpu_environment.h"
@@ -121,7 +124,80 @@ static void box_gpu_volume_free(
     ecs_os_free(v);
 }
 
-/** Create a volume with its buffers and a bind group per probe buffer.
+/** Write the four group entries of a volume and one of its probe buffers.
+ *
+ * @param v The volume
+ * @param buffer The probe buffer, 0 or 1
+ * @param first Binding of the uniform, the buffers follow it
+ * @param out Receives the four entries
+ */
+static void box_gpu_volume_entries(
+    const box_gpu_volume_t *v,
+    uint32_t buffer,
+    uint32_t first,
+    WGPUBindGroupEntry *out)
+{
+    uint64_t probes = (uint64_t)v->count * BOX_GPU_VOLUME_PROBE_SIZE;
+    uint64_t valid = ((uint64_t)v->count + 3) & ~(uint64_t)3;
+    uint64_t visibility = (uint64_t)v->count * BOX_GPU_VISIBILITY_SIZE;
+    out[0] = (WGPUBindGroupEntry){
+        .binding = first, .buffer = v->grid, .size = sizeof(box_gpu_volume_uniforms_t)
+    };
+    out[1] = (WGPUBindGroupEntry){
+        .binding = first + 1, .buffer = v->probes[buffer & 1u], .size = probes
+    };
+    out[2] = (WGPUBindGroupEntry){ .binding = first + 2, .buffer = v->valid, .size = valid };
+    out[3] = (WGPUBindGroupEntry){
+        .binding = first + 3, .buffer = v->visibility, .size = visibility
+    };
+}
+
+/** Create the bind group of a volume and the sector grid sampled with it.
+ *
+ * @param gpu The backend
+ * @param scene The volume at 0 to 3
+ * @param scene_buffer Its probe buffer
+ * @param sector The sector grid at 4 to 7
+ * @param sector_buffer Its probe buffer
+ * @return The group
+ */
+static WGPUBindGroup box_gpu_volume_group_new(
+    box_gpu_t *gpu,
+    const box_gpu_volume_t *scene,
+    uint32_t scene_buffer,
+    const box_gpu_volume_t *sector,
+    uint32_t sector_buffer)
+{
+    WGPUBindGroupEntry entries[8];
+    box_gpu_volume_entries(scene, scene_buffer, 0, entries);
+    box_gpu_volume_entries(sector, sector_buffer, 4, &entries[4]);
+    WGPUBindGroupDescriptor desc = {
+        .layout = gpu->probe_volumes->layout,
+        .entryCount = 8,
+        .entries = entries
+    };
+
+    return wgpuDeviceCreateBindGroup(gpu->device, &desc);
+}
+
+/** Release the groups of the volumes with sector grids, before a volume they bind goes.
+ *
+ * @param gpu The backend
+ */
+static void box_gpu_volume_pairs_clear(
+    box_gpu_t *gpu)
+{
+    ecs_vec_t *pairs = &gpu->probe_volumes->pairs;
+    int32_t i;
+    for (i = 0; i < ecs_vec_count(pairs); i ++) {
+        wgpuBindGroupRelease(ecs_vec_get_t(pairs, box_gpu_volume_pair_t, i)->group);
+    }
+
+    ecs_vec_clear(pairs);
+}
+
+/** Create a volume with its buffers and a bind group per probe buffer, which binds the 1x1x1
+ * volume as its sector grid.
  *
  * @param gpu The backend
  * @param count Probes of the volume
@@ -145,21 +221,47 @@ static box_gpu_volume_t* box_gpu_volume_new(
     for (i = 0; i < 2; i ++) {
         v->probes[i] = box_gpu_volume_buffer(gpu, probes,
             WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
-        WGPUBindGroupEntry entries[4] = {
-            { .binding = 0, .buffer = v->grid, .size = sizeof(box_gpu_volume_uniforms_t) },
-            { .binding = 1, .buffer = v->probes[i], .size = probes },
-            { .binding = 2, .buffer = v->valid, .size = valid },
-            { .binding = 3, .buffer = v->visibility, .size = visibility }
-        };
-        WGPUBindGroupDescriptor desc = {
-            .layout = gpu->probe_volumes->layout,
-            .entryCount = 4,
-            .entries = entries
-        };
-        v->group[i] = wgpuDeviceCreateBindGroup(gpu->device, &desc);
+    }
+
+    for (i = 0; i < 2; i ++) {
+        const box_gpu_volume_t *none = gpu->probe_volumes->none ? gpu->probe_volumes->none : v;
+        v->group[i] = box_gpu_volume_group_new(gpu, v, (uint32_t)i, none, 0);
     }
 
     return v;
+}
+
+WGPUBindGroup box_gpu_volume_pair(
+    box_gpu_t *gpu,
+    const box_gpu_volume_t *scene,
+    uint32_t scene_buffer,
+    const box_gpu_volume_t *sector,
+    uint32_t sector_buffer)
+{
+    box_gpu_volume_pair_t *pair = NULL;
+    int32_t i;
+    scene = scene ? scene : gpu->probe_volumes->none;
+    ecs_vec_t *pairs = &gpu->probe_volumes->pairs;
+    for (i = 0; i < ecs_vec_count(pairs) && !pair; i ++) {
+        box_gpu_volume_pair_t *p = ecs_vec_get_t(pairs, box_gpu_volume_pair_t, i);
+        if (p->scene == scene && p->scene_buffer == (scene_buffer & 1u) && p->sector == sector &&
+            p->sector_buffer == (sector_buffer & 1u))
+        {
+            pair = p;
+        }
+    }
+
+    if (!pair) {
+        pair = ecs_vec_append_t(NULL, &gpu->probe_volumes->pairs, box_gpu_volume_pair_t);
+        pair->scene = scene;
+        pair->scene_buffer = scene_buffer & 1u;
+        pair->sector = sector;
+        pair->sector_buffer = sector_buffer & 1u;
+        pair->group = box_gpu_volume_group_new(gpu, scene, pair->scene_buffer, sector,
+            pair->sector_buffer);
+    }
+
+    return pair->group;
 }
 
 /** Write the validity of the cells of a volume, so the forward pass reads that of the eight
@@ -253,6 +355,8 @@ done:
 }
 
 /** Write the uniforms of the grid of a volume, its first probe relative to the render origin.
+ * A sector grid keeps its first probe in the frame of its rows, which take positions relative to
+ * the render origin.
  *
  * @param gpu The backend
  * @param v The volume
@@ -261,15 +365,24 @@ static void box_gpu_volume_grid(
     box_gpu_t *gpu,
     box_gpu_volume_t *v)
 {
-    box_gpu_volume_uniforms_t u = {
-        .origin = {
-            (float)(v->origin[0] - gpu->origin[0]),
-            (float)(v->origin[1] - gpu->origin[1]),
-            (float)(v->origin[2] - gpu->origin[2]),
-            v->spacing
-        },
-        .size = { v->size[0], v->size[1], v->size[2], 1 }
-    };
+    box_gpu_volume_uniforms_t u = v->frame;
+    int32_t k, r;
+    for (k = 0; k < 3; k ++) {
+        u.origin[k] = (float)(v->origin[k] - (v->turned ? 0.0 : gpu->origin[k]));
+        u.size[k] = v->size[k];
+    }
+
+    u.origin[3] = v->spacing;
+    u.size[3] = v->turned ? 2u : 1u;
+    for (r = 0; v->turned && r < 3; r ++) {
+        double w = u.rows[r][3];
+        for (k = 0; k < 3; k ++) {
+            w += (double)u.rows[r][k] * gpu->origin[k];
+        }
+
+        u.rows[r][3] = (float)w;
+    }
+
     box_gpu_queue_write_buffer(gpu->queue, v->grid, 0, &u, sizeof(u));
 }
 
@@ -311,6 +424,10 @@ static void box_gpu_volume_write(
     }
 
     v->spacing = desc->spacing;
+    v->turned = desc->turned;
+    ecs_os_memcpy(v->frame.rows, desc->rows, ECS_SIZEOF(v->frame.rows));
+    ecs_os_memcpy(v->frame.sector, desc->sector, ECS_SIZEOF(v->frame.sector));
+    ecs_os_memcpy(v->frame.portals, desc->portals, ECS_SIZEOF(v->frame.portals));
     for (k = 0; k < 3; k ++) {
         v->origin[k] = desc->origin[k];
         v->size[k] = desc->size[k];
@@ -402,19 +519,24 @@ done:
 void box_gpu_volume_init(
     box_gpu_t *gpu)
 {
-    WGPUBindGroupLayoutEntry entries[4] = {
-        box_gpu_entry_uniform(0, WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
-            sizeof(box_gpu_volume_uniforms_t)),
-        box_gpu_entry_readonly(1, WGPUShaderStage_Fragment, BOX_GPU_VOLUME_PROBE_SIZE),
-        box_gpu_entry_readonly(2, WGPUShaderStage_Fragment, 0),
-        box_gpu_entry_readonly(3, WGPUShaderStage_Fragment, 0)
-    };
-    WGPUBindGroupLayoutDescriptor layout = { .entryCount = 4, .entries = entries };
+    WGPUBindGroupLayoutEntry entries[8];
+    WGPUBindGroupLayoutDescriptor layout = { .entryCount = 8, .entries = entries };
     box_gpu_volume_uniforms_t none = { .size = { 1, 1, 1, 0 } };
+    uint32_t i;
+    for (i = 0; i < 8; i += 4) {
+        entries[i] = box_gpu_entry_uniform(i, WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
+            sizeof(box_gpu_volume_uniforms_t));
+        entries[i + 1] = box_gpu_entry_readonly(i + 1, WGPUShaderStage_Fragment,
+            BOX_GPU_VOLUME_PROBE_SIZE);
+        entries[i + 2] = box_gpu_entry_readonly(i + 2, WGPUShaderStage_Fragment, 0);
+        entries[i + 3] = box_gpu_entry_readonly(i + 3, WGPUShaderStage_Fragment, 0);
+    }
+
     box_gpu_probe_volumes_t *pv = ecs_os_calloc_t(box_gpu_probe_volumes_t);
     gpu->probe_volumes = pv;
     pv->layout = box_gpu_bind_layout_create(gpu, &layout);
     ecs_map_init(&pv->map, NULL);
+    ecs_vec_init_t(NULL, &pv->pairs, box_gpu_volume_pair_t, 0);
     pv->none = box_gpu_volume_new(gpu, 1);
     box_gpu_queue_write_buffer(gpu->queue, pv->none->grid, 0, &none, sizeof(none));
 }
@@ -428,6 +550,8 @@ void box_gpu_volume_fini(
     }
 
     ecs_map_iter_t it = ecs_map_iter(&pv->map);
+    box_gpu_volume_pairs_clear(gpu);
+    ecs_vec_fini_t(NULL, &pv->pairs, box_gpu_volume_pair_t);
     while (ecs_map_next(&it)) {
         box_gpu_volume_free(ecs_map_ptr(&it));
     }
@@ -457,6 +581,17 @@ void box_gpu_volume_apply(
         (uint64_t)desc->size[0] * desc->size[1] * desc->size[2] == desc->probes &&
         size >= sizeof(box_render_volume_desc_t) + words * sizeof(uint32_t);
     bool resize = valid && v && op == BOX_RENDER_UPDATE && desc->op == BOX_RENDER_VOLUME_RESIZE;
+    if (v && op == BOX_RENDER_UPDATE && desc && size >= sizeof(box_render_volume_desc_t) &&
+        desc->op == BOX_RENDER_VOLUME_FRAME)
+    {
+        ecs_os_memcpy(v->frame.rows, desc->rows, ECS_SIZEOF(v->frame.rows));
+        ecs_os_memcpy(v->frame.sector, desc->sector, ECS_SIZEOF(v->frame.sector));
+        ecs_os_memcpy(v->frame.portals, desc->portals, ECS_SIZEOF(v->frame.portals));
+        box_gpu_volume_grid(gpu, v);
+        goto done;
+    }
+
+    box_gpu_volume_pairs_clear(gpu);
     if (resize) {
         box_gpu_volume_t *grown = box_gpu_volume_new(gpu, desc->probes);
         box_gpu_volume_write(gpu, grown, desc);
@@ -506,8 +641,18 @@ WGPUBindGroup box_gpu_volume_group(
     box_gpu_volume_t *volume = v->volume
         ? ecs_map_get_deref(&gpu->probe_volumes->map, box_gpu_volume_t, v->volume)
         : NULL;
+    box_gpu_volume_t *sector = v->sector_volume
+        ? ecs_map_get_deref(&gpu->probe_volumes->map, box_gpu_volume_t, v->sector_volume)
+        : NULL;
+    WGPUBindGroup result = volume
+        ? volume->group[v->volume_buffer & 1u]
+        : gpu->probe_volumes->none->group[0];
+    if (sector) {
+        result = box_gpu_volume_pair(gpu, volume, v->volume_buffer, sector,
+            v->sector_volume_buffer);
+    }
 
-    return volume ? volume->group[v->volume_buffer & 1u] : gpu->probe_volumes->none->group[0];
+    return result;
 }
 
 #endif

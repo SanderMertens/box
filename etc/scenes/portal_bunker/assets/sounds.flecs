@@ -1,0 +1,177 @@
+using box.audio
+using box.audio.synth
+
+// The sounds of the bunker and its island, made by the synth. The loops of machines hold whole
+// cycles of every wave, so they start over unheard; those of noise last long and fade.
+
+prefab BunkerSfx_wind {
+  Sound: {seed: 22}
+  Envelope: {attack: 0.5, sustain: 1, hold: 58, release: 0.5}
+  Filter: {kind: BandPass, cutoff: 420, resonance: 0.25}
+  air { Oscillator: {wave: Noise, color: NoisePink, level: 0.9} }
+  gusts { Lfo: {wave: LfoTriangle, rate: 0.09, random_phase: true, amplitude: 0.5, cutoff: 0.6} }
+}
+
+prefab BunkerSfx_gull {
+  Sound: {seed: 23, pitch_variance: 0.12, level_variance: 0.3}
+  Envelope: {attack: 0.03, decay: 0.1, sustain: 0.6, hold: 0.15, release: 0.2}
+  Filter: {kind: BandPass, cutoff: 1900, resonance: 0.35}
+  cry { Oscillator: {wave: Saw, frequency: 1250, frequency_end: 820, sweep: 0.35, level: 0.5} }
+  rasp { Oscillator: {wave: Noise, level: 0.06} }
+}
+
+// Water that laps at the edge of a pool
+prefab BunkerSfx_pool {
+  Sound: {seed: 24}
+  Envelope: {attack: 0.2, sustain: 1, hold: 39, release: 0.2}
+  Filter: {kind: BandPass, cutoff: 900, resonance: 0.35}
+  lap { Oscillator: {wave: Noise, color: NoisePink, level: 0.7} }
+  slosh { Lfo: {wave: LfoSine, rate: 0.55, random_phase: true, amplitude: 0.7, cutoff: 0.7} }
+}
+
+// The gate while it is open: two tones that beat
+prefab BunkerSfx_gate {
+  Sound: {seed: 32}
+  Envelope: {sustain: 1, hold: 2}
+  Filter: {kind: LowPass, cutoff: 600, resonance: 0.3}
+  low { Oscillator: {wave: Saw, frequency: 55, level: 0.35} }
+  beat { Oscillator: {wave: Saw, frequency: 55.5, level: 0.35} }
+  shimmer { Oscillator: {wave: Sine, frequency: 440, level: 0.06} }
+}
+
+// The gate as it links to a place
+prefab BunkerSfx_dial {
+  Sound: {seed: 33}
+  Envelope: {attack: 0.25, decay: 1.4}
+  Filter: {kind: BandPass, cutoff: 900, resonance: 0.3}
+  rush { Oscillator: {wave: Noise, level: 0.7} }
+  rise { Oscillator: {wave: Saw, frequency: 70, frequency_end: 420, sweep: 0.9, level: 0.4} }
+}
+
+// A station in space, felt through its deck
+prefab BunkerSfx_station {
+  Sound: {seed: 34}
+  Envelope: {sustain: 1, hold: 4}
+  Filter: {kind: LowPass, cutoff: 260}
+  hum { Oscillator: {wave: Triangle, frequency: 48, level: 0.6} }
+  beat { Oscillator: {wave: Triangle, frequency: 72.25, level: 0.3} }
+}
+
+prefab BunkerSfx_bird {
+  Sound: {seed: 35, pitch_variance: 0.2, level_variance: 0.3}
+  Envelope: {attack: 0.01, decay: 0.04, sustain: 0.6, hold: 0.07, release: 0.06}
+  tone { Oscillator: {wave: Sine, frequency: 2900, frequency_end: 3900, sweep: 0.1, level: 0.35} }
+  warble { Lfo: {wave: LfoSine, rate: 24, pitch: 60} }
+}
+
+// A stroke of a swimmer: the arms push the water back and bubbles rise from them. Low enough to be
+// heard under water, where BunkerMuffler takes the rest
+prefab BunkerSfx_swim {
+  Sound: {seed: 50, pitch_variance: 0.12, level_variance: 0.2}
+  Envelope: {attack: 0.16, decay: 0.75}
+  Filter: {kind: LowPass, cutoff: 1400, resonance: 0.1}
+  push { Oscillator: {wave: Noise, color: NoisePink, level: 0.9} }
+  swirl {
+    Oscillator: {wave: Noise, level: 0.25}
+    Envelope: {attack: 0.3, decay: 0.4}
+  }
+
+  bubbles {
+    Oscillator: {wave: Sine, frequency: 190, frequency_end: 420, sweep: 0.3, level: 0.3}
+    Envelope: {attack: 0.2, decay: 0.3}
+    Lfo: {wave: LfoSine, rate: 13, amplitude: 0.9}
+  }
+}
+
+// The steps of the walker: on the floors of the bunker, on the steel of a ship, on the ground and
+// as it wades
+prefab BunkerSfx_step_floor {
+  Sound: {seed: 41, pitch_variance: 0.1, level_variance: 0.2}
+  Envelope: {attack: 0.001, decay: 0.09}
+  Filter: {kind: LowPass, cutoff: 1500}
+  heel { Oscillator: {wave: Sine, frequency: 140, frequency_end: 70, sweep: 0.05, level: 0.7} }
+  scuff { Oscillator: {wave: Noise, level: 0.3}; Envelope: {attack: 0.001, decay: 0.04} }
+}
+
+prefab BunkerSfx_step_steel {
+  Sound: {seed: 42, pitch_variance: 0.08, level_variance: 0.2}
+  Envelope: {attack: 0.001, decay: 0.16}
+  heel { Oscillator: {wave: Sine, frequency: 160, frequency_end: 95, sweep: 0.05, level: 0.6} }
+  ring { Oscillator: {wave: Triangle, frequency: 610, level: 0.09} }
+  scuff { Oscillator: {wave: Noise, level: 0.12}; Envelope: {attack: 0.001, decay: 0.03} }
+}
+
+prefab BunkerSfx_step_ground {
+  Sound: {seed: 43, pitch_variance: 0.12, level_variance: 0.3}
+  Envelope: {attack: 0.006, decay: 0.12}
+  Filter: {kind: BandPass, cutoff: 1100, resonance: 0.1}
+  grit { Oscillator: {wave: Noise, color: NoisePink, level: 0.9} }
+}
+
+prefab BunkerSfx_step_water {
+  Sound: {seed: 44, pitch_variance: 0.15, level_variance: 0.3}
+  Envelope: {attack: 0.03, decay: 0.4}
+  Filter: {kind: BandPass, cutoff: 700, resonance: 0.4}
+  stroke { Oscillator: {wave: Noise, level: 0.7} }
+}
+
+// Hits of what is thrown or falls: a wooden crate, an empty steel drum, a rubber ball, and the
+// walker as it lands
+prefab BunkerSfx_hit_crate {
+  Sound: {seed: 45, pitch_variance: 0.12, level_variance: 0.2}
+  Envelope: {attack: 0.001, decay: 0.16}
+  Filter: {kind: LowPass, cutoff: 1800}
+  thud { Oscillator: {wave: Sine, frequency: 190, frequency_end: 85, sweep: 0.06, level: 0.8} }
+  board {
+    Oscillator: {wave: Triangle, frequency: 410, level: 0.2}
+    Envelope: {attack: 0.001, decay: 0.07}
+  }
+
+  crack { Oscillator: {wave: Noise, level: 0.45}; Envelope: {attack: 0.001, decay: 0.03} }
+}
+
+prefab BunkerSfx_hit_barrel {
+  Sound: {seed: 46, pitch_variance: 0.1, level_variance: 0.2}
+  Envelope: {attack: 0.001, decay: 0.7}
+  boom { Oscillator: {wave: Sine, frequency: 118, frequency_end: 96, sweep: 0.1, level: 0.6} }
+  shell { Oscillator: {wave: Triangle, frequency: 347, level: 0.22} }
+  ring {
+    Oscillator: {wave: Sine, frequency: 913, level: 0.12}
+    Envelope: {attack: 0.001, decay: 0.4}
+  }
+
+  clang { Oscillator: {wave: Noise, level: 0.3}; Envelope: {attack: 0.001, decay: 0.03} }
+}
+
+prefab BunkerSfx_hit_ball {
+  Sound: {seed: 47, pitch_variance: 0.08, level_variance: 0.2}
+  Envelope: {attack: 0.001, decay: 0.12}
+  Filter: {kind: LowPass, cutoff: 1200}
+  bounce { Oscillator: {wave: Sine, frequency: 260, frequency_end: 150, sweep: 0.05, level: 0.8} }
+  slap { Oscillator: {wave: Noise, level: 0.25}; Envelope: {attack: 0.001, decay: 0.02} }
+}
+
+prefab BunkerSfx_land {
+  Sound: {seed: 48, pitch_variance: 0.1, level_variance: 0.2}
+  Envelope: {attack: 0.001, decay: 0.18}
+  Filter: {kind: LowPass, cutoff: 900}
+  feet { Oscillator: {wave: Sine, frequency: 110, frequency_end: 55, sweep: 0.08, level: 0.9} }
+  scuff { Oscillator: {wave: Noise, level: 0.4}; Envelope: {attack: 0.001, decay: 0.06} }
+}
+
+// Something falls into water: the slap, then what it threw up as that comes down
+prefab BunkerSfx_splash {
+  Sound: {seed: 49, pitch_variance: 0.15, level_variance: 0.2}
+  Envelope: {attack: 0.004, decay: 0.9}
+  Filter: {kind: LowPass, cutoff: 2600, resonance: 0.1}
+  slap { Oscillator: {wave: Noise, level: 0.8}; Envelope: {attack: 0.002, decay: 0.14} }
+  spray {
+    Oscillator: {wave: Noise, color: NoisePink, level: 0.6}
+    Envelope: {attack: 0.12, decay: 0.8}
+  }
+
+  gulp {
+    Oscillator: {wave: Sine, frequency: 170, frequency_end: 70, sweep: 0.2, level: 0.45}
+    Envelope: {attack: 0.01, decay: 0.25}
+  }
+}

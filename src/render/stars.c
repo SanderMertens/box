@@ -12,6 +12,8 @@
 #include "render.h"
 #include "packet_atmosphere.h"
 #include "atmosphere.h"
+#include "portal_marks.h"
+
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>
@@ -159,7 +161,7 @@ static void BoxRenderExtractStarFields(
         v->star_first = ecs_vec_count(&p->star_fields);
         v->star_count = 0;
         if (!field_count || !v->view || !v->light_settings.enabled || v->camera_data.ortho ||
-            !box_camera_has_depth(&v->camera_data))
+            !box_camera_has_depth(&v->camera_data) || !box_render_portal_outdoors(v))
         {
             continue;
         }

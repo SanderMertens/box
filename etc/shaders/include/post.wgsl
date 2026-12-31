@@ -9,6 +9,7 @@
 #include "grading.wgsl"
 #include "vignette.wgsl"
 #include "exposure.wgsl"
+#include "tonemap_curve.wgsl"
 
 struct Post {
     bloom: f32,
@@ -34,31 +35,11 @@ const POST_VIGNETTE: u32 = 6u;
 // The Tony McMapface LUT (etc/luts/tony_mc_mapface.dds)
 @group(0) @binding(20) var tony_lut: texture_3d<f32>;
 
-// Khronos PBR Neutral: colors below the shoulder keep their value, brighter ones roll off to
-// white with their hue and desaturate as they approach it.
-fn pbr_neutral(color: vec3f) -> vec3f {
-    let start = 0.8 - 0.04;
-    let desaturation = 0.15;
-    let low = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, low - 6.25 * low * low, low < 0.08);
-    var c = color - vec3f(offset);
-    let peak = max(c.r, max(c.g, c.b));
-    if (peak < start) {
-        return c;
-    }
-
-    let d = 1.0 - start;
-    let new_peak = 1.0 - d * d / (peak + d - start);
-    c *= new_peak / peak;
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(c, vec3f(new_peak), g);
-}
-
 // Tony McMapface (Tomasz Stachowiak, MIT): the LUT sampled at c / (c + 1), inset by half a
 // texel so 0 and 1 land on the centers of the first and last texels, plus a dither of up to
 // half an 8 bit step against banding.
 fn tony_mc_mapface(color: vec3f, pixel: vec2f) -> vec3f {
-    let encoded = color / (color + vec3f(1.0));
+    let encoded = tony_encode(color);
     let dims = vec3f(textureDimensions(tony_lut));
     let uv = clamp(encoded * ((dims - vec3f(1.0)) / dims) + (vec3f(0.5) / dims),
         vec3f(0.0), vec3f(1.0));

@@ -37,7 +37,7 @@
 #define BOX_DRAWS_MAX_CHANGES ((uint64_t)128 << 20)
 
 _Static_assert(sizeof(box_render_transform_t) == 64, "InstanceTransform of instance.wgsl");
-_Static_assert(sizeof(box_render_shading_t) == 64, "Shape2DShading of shape2d.wgsl");
+_Static_assert(sizeof(box_render_shading_t) == 80, "Shape2DShading of shape2d.wgsl");
 _Static_assert(sizeof(box_render_mesh_shading_t) == 16, "MeshShading of instance.wgsl");
 _Static_assert(BOX_DRAWS_PAGE_BYTES / sizeof(box_render_transform_t) <= (1u << 22),
     "A visible slot keeps the bits above RANGE_SLOT_BITS of draw_range.wgsl for its dither code");
@@ -1157,6 +1157,16 @@ static void box_draws_send_batch(
     bool moved = box_draws_from_held(d, b);
     bool changed = moved || b->from_count || b->full || count != b->sent;
     int32_t s;
+    if (b->unseen) {
+        b->full = box_draws_batch_kinds(b);
+        b->from_count = 0;
+        for (s = 0; s < BOX_DRAWS_STREAMS; s ++) {
+            ecs_vec_clear(&b->changed[s]);
+        }
+
+        goto done;
+    }
+
     if (b->from_count && !moved) {
         b->full = box_draws_batch_kinds(b);
     }
@@ -1246,6 +1256,7 @@ static void box_draws_send_batch(
     }
 
     box_draws_batch_record(d, b, out);
+    out->carried = b->key.carried;
     if (shape2d) {
         box_draws_batch_binding(p, d, b, out);
         box_render_packet_batch_use(p, out);
@@ -1303,7 +1314,12 @@ static int box_draws_sorted_cmp(
     return result;
 }
 
-/** Collect the blended instances a view draws with their view depth.
+/** Collect the blended instances a view draws with their view depth: that of their origin, or of
+ * the farthest point of a Water, which is wide and covers what was drawn before it, so glass in
+ * front of a sea draws over it wherever the origin of the sea is.
+ *
+ * A Water seen from below draws last, as what is above it shows only through it, but before the
+ * panes of the openings an eye in a sector sees it through.
  *
  * @param d The state
  * @param v The view
@@ -1335,7 +1351,9 @@ static void box_draws_collect(
             vec3 offset;
             box_render_transform_offset(w, d->origin, offset);
             float x = offset[0], y = offset[1], z = offset[2];
-            out[s].depth = m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2];
+            out[s].depth = b->key.water && b->local_valid
+                ? box_draws_far_depth(d, b, v, w)
+                : m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2];
             out[s].atmosphere = planet && box_draws_layer(&layer, w);
             out[s].batch = index;
             out[s].slot = s;
@@ -1420,8 +1438,7 @@ static void box_draws_send_blended(
     }
 }
 
-/** Write the changed slots of a stream of a batch into the scatter segment of its page and
- * stream.
+/** Write the changed slots of a stream of a batch into the scatter segment of its stream.
  *
  * @param d The state
  * @param b The batch
@@ -1459,8 +1476,7 @@ static void box_draws_scatter(
 }
 
 /** Upload the change buffer with the segment of every page and stream with changes and add one
- * scatter per page and stream, holding the changed slots of that stream of every batch in the
- * page.
+ * scatter per page and stream, holding the changed slots of that stream of each page batch.
  *
  * @param p The packet
  * @param d The state
@@ -1641,7 +1657,8 @@ static void box_draws_fill_material(
             .fade = slots[i].fade,
             .clip = shapes2d ? slots[i].clip : 0,
             .slice = shapes2d ? slots[i].slice : 0,
-            .rank = shapes2d ? slots[i].rank : 0
+            .rank = shapes2d ? slots[i].rank : 0,
+            .plane = shapes2d ? slots[i].plane : 0
         };
         if (walk) {
             material.fade = box_draws_fade(it->world, it->entities[i], &inherited);
@@ -1709,7 +1726,9 @@ static void box_draws_fill_transform(
         }
 
         box_draw_batch_t *b = box_draws_batch(d, slots[i].batch);
-        if (!b->key.dynamic_transform || slots[i].slot >= ecs_vec_count(&b->entities)) {
+        if (!b->key.dynamic_transform || b->unseen ||
+            slots[i].slot >= ecs_vec_count(&b->entities))
+        {
             continue;
         }
 

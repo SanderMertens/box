@@ -34,11 +34,25 @@ void box_render_sh_to_zh3(
 
 #ifdef BOX_RENDER_WGPU
 
-/** Uniforms of a probe volume, as in Volume of etc/shaders/mesh.wgsl */
+/** Uniforms of a probe volume, as Volume of etc/shaders/include/probes.wgsl, followed by the
+ * frame of a sector grid as SectorVolume reads it */
 typedef struct box_gpu_volume_uniforms_t {
     float origin[4];                /**< First probe, w is the spacing */
-    uint32_t size[4];               /**< Probes per axis, w is 1 when views sample the probes */
+    uint32_t size[4];               /**< Probes per axis, w is 1 when views sample the probes, 2
+                                     *   for a sector grid in the frame of its rows */
+    float rows[3][4];               /**< World to grid frame rows of a sector grid */
+    float sector[4];                /**< Its sector in the shading block, portals, blend */
+    float portals[BOX_RENDER_SECTOR_PORTALS * BOX_RENDER_SECTOR_PORTAL][4]; /**< Its portals */
 } box_gpu_volume_uniforms_t;
+
+/** A bind group of a probe volume with a sector grid that views sample with it */
+typedef struct box_gpu_volume_pair_t {
+    const struct box_gpu_volume_t *scene; /**< Volume of the scene, or the 1x1x1 volume */
+    uint32_t scene_buffer;          /**< Its probe buffer */
+    const struct box_gpu_volume_t *sector; /**< The sector grid */
+    uint32_t sector_buffer;         /**< Its probe buffer */
+    WGPUBindGroup group;            /**< The group, as group 3 */
+} box_gpu_volume_pair_t;
 
 /** An irradiance probe volume: grid uniforms, two buffers with the SH of every probe, which
  * the passes of a bake read and write in turn, the validity mask and the visibility maps */
@@ -52,14 +66,20 @@ typedef struct box_gpu_volume_t {
     double origin[3];               /**< World position of the first probe, relative to the
                                      *   origin of the world */
     uint32_t size[3];               /**< Probes per axis */
+    bool turned;                    /**< A sector grid in the frame of its rows, its origin in
+                                     *   that frame */
+    box_gpu_volume_uniforms_t frame; /**< rows, sector and portals of a sector grid */
     WGPUBindGroup group[2];         /**< Binds the grid, a probe buffer, the mask and the
                                      *   visibility as group 3 */
 } box_gpu_volume_t;
 
 /** The irradiance probe volumes */
 typedef struct box_gpu_probe_volumes_t {
-    WGPUBindGroupLayout layout;     /**< Binds the probe volume a view samples */
+    WGPUBindGroupLayout layout;     /**< Binds the probe volume and the sector grid a view
+                                     *   samples */
     ecs_map_t map;                  /**< Handle to box_gpu_volume_t */
+    ecs_vec_t pairs;                /**< box_gpu_volume_pair_t, groups of a volume with a sector
+                                     *   grid, released when a volume is */
     box_gpu_volume_t *none;         /**< 1x1x1 volume of the views that use the hemisphere */
 } box_gpu_probe_volumes_t;
 
@@ -155,6 +175,8 @@ typedef struct box_gpu_bake_params_t {
     float positions[BOX_GPU_BAKE_CHUNK][4]; /**< World position of each probe of the chunk */
     float environment[BOX_RENDER_SH_COEFFICIENTS][4]; /**< SH irradiance of the environment,
                                      *   copied from its buffer on the GPU when size[2] is 1 */
+    float axes[BOX_GPU_BAKE_CHUNK * 3][4]; /**< World x, y and z axes of each probe of the
+                                     *   chunk when lights[2] is 1, which turns its faces */
 } box_gpu_bake_params_t;
 
 /** Uniforms of the cull of one batch of a chunk, as CullJob of etc/shaders/bake_sh.wgsl */
@@ -268,6 +290,13 @@ typedef struct box_gpu_bake_pass_t {
     box_render_cascade_t cascade;   /**< The capture cascade, fitted to the bounds */
     const box_render_probe_capture_t *probes; /**< The probes of the batch */
     int32_t count;                  /**< Probes of the batch */
+    bool carried;                   /**< The faces draw the batches a mover carries, not the
+                                     *   static ones, and the ambient group is a sector grid
+                                     *   that covers every fragment (View.reflection.z) */
+    int32_t sector;                 /**< Index of the sector whose carried batches the faces
+                                     *   draw (box_render_bake_batch_t.sector_index), -1 for
+                                     *   every carried batch */
+    box_render_place_t place;       /**< The sectors the faces show */
 } box_gpu_bake_pass_t;
 
 /** The compute pipelines of the bake shader the captures use, in the set of box_gpu_bake_t */
@@ -674,6 +703,23 @@ void box_gpu_bake_fini(
 void box_gpu_bake_capture(
     box_gpu_t *gpu,
     const box_render_packet_t *packet);
+
+/** Get the bind group of a probe volume with a sector grid sampled with it, kept until a volume
+ * is created or freed.
+ *
+ * @param gpu The backend
+ * @param scene The volume, NULL for the 1x1x1 volume that leaves the hemisphere ambient
+ * @param scene_buffer Its probe buffer
+ * @param sector The sector grid
+ * @param sector_buffer Its probe buffer
+ * @return The group
+ */
+WGPUBindGroup box_gpu_volume_pair(
+    box_gpu_t *gpu,
+    const box_gpu_volume_t *scene,
+    uint32_t scene_buffer,
+    const box_gpu_volume_t *sector,
+    uint32_t sector_buffer);
 
 #endif
 

@@ -151,4 +151,74 @@ void box_draws_clips_send(
 void box_draws_clips_reset(
     box_render_draws_t *d);
 
+/** Get a clip index for an entity from a map of a kind of record, giving it one when it has
+ * none. A new index holds a zero record until the next send computes it.
+ *
+ * @param c The clips
+ * @param map The map of the kind of record: c->index for ClipChildren, c->floats for a
+ * hide_clipped float, c->planes for the anchor of a layer group
+ * @param e The entity
+ * @return The clip index
+ */
+int32_t box_draws_clip_index(
+    box_draw_clips_t *c,
+    ecs_map_t *map,
+    ecs_entity_t e);
+
+/** Free the clip index of an entity in a map of a kind of record.
+ *
+ * @param c The clips
+ * @param map The map of the kind of record
+ * @param e The entity
+ */
+void box_draws_clip_free(
+    box_draw_clips_t *c,
+    ecs_map_t *map,
+    ecs_entity_t e);
+
+/** Get the anchor of the layer group of a 2D shape or text: the topmost entity with a 2D shape
+ * among the entity and its ancestors. The layers of a group are drawn on the plane of its
+ * anchor where they lie in it (box_render_plane_t).
+ *
+ * @param world The world
+ * @param d The state
+ * @param e The entity
+ * @return The anchor, 0 when neither the entity nor an ancestor has a 2D shape
+ */
+ecs_entity_t box_draws_plane_anchor(
+    const ecs_world_t *world,
+    box_render_draws_t *d,
+    ecs_entity_t e);
+
+/** Get the index of the plane record of the layer group of an anchor, giving the anchor one
+ * when it has none.
+ *
+ * @param d The state
+ * @param anchor The anchor of the group
+ * @return The clip index of the plane record
+ */
+int32_t box_draws_plane_of(
+    box_render_draws_t *d,
+    ecs_entity_t anchor);
+
+/** Free the plane records of the anchors that no longer anchor a group.
+ *
+ * @param d The state
+ * @param anchors The anchors the order has, a map of the anchor entities
+ */
+void box_draws_planes_keep(
+    box_render_draws_t *d,
+    const ecs_map_t *anchors);
+
+/** Compute the plane record of an anchor from its world transform.
+ *
+ * @param world The world
+ * @param anchor The anchor
+ * @param out Receives the record, as a clip record of the clip buffer
+ */
+void box_draws_plane_record(
+    const ecs_world_t *world,
+    ecs_entity_t anchor,
+    box_render_clip_t *out);
+
 #endif

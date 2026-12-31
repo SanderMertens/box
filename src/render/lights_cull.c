@@ -2,13 +2,15 @@
  * @file render/lights_cull.c
  * @brief Culls the point and spot lights that no view of their scene can see before they are
  * collected: a light lights nothing past its range, so its range sphere outside the frustum of
- * every view, or smaller than BOX_LIGHTS_CULL_PIXELS on all of them, changes no pixel.
+ * every view, or smaller than BOX_LIGHTS_CULL_PIXELS on all of them, changes no pixel. In a
+ * portal-room scene neither does a light no view sees through portals (portal_lights.h).
  *
  * Reflection probes, planar reflections and bakes render the lights of a scene from elsewhere,
  * so a world with probes or planar reflections and a scene that bakes keep every light.
  */
 
 #include "lights.h"
+#include "view_sight.h"
 #include <math.h>
 
 /** Projected diameter in pixels below which the range sphere of a light is culled */
@@ -59,6 +61,50 @@ static void box_lights_cull_view(
     }
 }
 
+/** Check whether a view renders this frame.
+ *
+ * The view of a texture surface with a SurfaceSchedule renders only while the schedule does:
+ * not paused and what it names seen by a window view, as box_surface_schedule_due decides later
+ * in the frame. A view waiting for the interval still renders, its lights stay on between.
+ *
+ * A queued frame capture renders the surface whatever the schedule.
+ *
+ * @param world The world
+ * @param p The packet of the frame
+ * @param v The view
+ * @return Whether the view renders
+ */
+static bool box_lights_cull_view_renders(
+    const ecs_world_t *world,
+    const box_render_packet_t *p,
+    const box_render_view_t *v)
+{
+    const SurfaceSchedule *schedule = NULL;
+    const SurfaceScheduleStatus *status = NULL;
+    ecs_entity_t surface = 0;
+    bool result = true;
+
+    if (!ecs_id(SurfaceSchedule) || !ecs_id(SurfaceScheduleStatus)) {
+        goto done;
+    }
+
+    surface = box_render_view_texture_surface(world, v);
+    if (surface) {
+        schedule = ecs_get(world, surface, SurfaceSchedule);
+        status = ecs_get(world, surface, SurfaceScheduleStatus);
+    }
+
+    if (!schedule || !status || !status->renders || status->captures) {
+        goto done;
+    }
+
+    result = !schedule->paused && (!schedule->seen ||
+        box_render_window_views_see(world, p, schedule->seen, schedule->radius, schedule->range));
+
+done:
+    return result;
+}
+
 void box_lights_cull_views(
     ecs_world_t *world,
     box_render_lights_t *l,
@@ -78,6 +124,7 @@ void box_lights_cull_views(
             box_light_cull_view_t);
         out->scene = v->light_settings.scene;
         box_lights_cull_view(v, height, out);
+        out->rendered = box_lights_cull_view_renders(world, p, v);
     }
 }
 
@@ -108,7 +155,8 @@ bool box_lights_culled(
     box_render_lights_t *l,
     const box_light_scene_t *s,
     const WorldTransform *transform,
-    float range)
+    float range,
+    ecs_entity_t owner)
 {
     bool viewed = false, seen = false;
     int32_t i, count = ecs_vec_count(&l->cull_views);
@@ -124,7 +172,22 @@ bool box_lights_culled(
             &l->cull_views, box_light_cull_view_t, i);
         if (cv->scene == s->scene) {
             viewed = true;
-            seen = box_lights_cull_sees(cv, center, radius);
+            seen = cv->rendered && box_lights_cull_sees(cv, center, radius) &&
+                box_render_portal_lights_seen(l->portals, i, s->scene, center, radius, owner);
+        }
+    }
+
+    if (viewed && !seen) {
+        box_portal_light_t warped[BOX_PORTAL_LIGHT_WARPS];
+        int32_t k, warps = box_render_portal_lights_warped(l->portals, s->scene, center, radius,
+            owner, warped);
+        for (i = 0; i < count * warps && !seen; i ++) {
+            const box_light_cull_view_t *cv = ecs_vec_get_t(
+                &l->cull_views, box_light_cull_view_t, i / warps);
+            k = i % warps;
+            seen = cv->scene == s->scene && cv->rendered && box_render_portal_lights_warped_seen(
+                l->portals, i / warps, s->scene, &warped[k], center) &&
+                box_lights_cull_sees(cv, center, radius);
         }
     }
 done:

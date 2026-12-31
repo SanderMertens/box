@@ -124,6 +124,7 @@ void box_gpu_receivers_fini(
     box_gpu_receivers_t *r = &gpu->cull->receivers;
     box_gpu_groups_fini(&r->groups);
     box_gpu_groups_fini(&r->grass_groups);
+    BOX_GPU_RELEASE(r->depth_attachment, wgpuTextureViewRelease);
     box_gpu_compute_set_release(&r->pipelines);
     ecs_vec_fini_t(NULL, &r->placed, box_gpu_grass_placed_t);
     ecs_vec_fini_t(NULL, &r->views, box_gpu_receivers_view_t);
@@ -245,11 +246,13 @@ done:
 WGPUTextureView box_gpu_receivers_depth(
     box_gpu_t *gpu,
     uint32_t width,
-    uint32_t height)
+    uint32_t height,
+    WGPUTextureView *attachment)
 {
     box_gpu_receivers_t *r = &gpu->cull->receivers;
     if (!r->depth || r->depth_width != width || r->depth_height != height) {
         BOX_GPU_RELEASE(r->depth_view, wgpuTextureViewRelease);
+        BOX_GPU_RELEASE(r->depth_attachment, wgpuTextureViewRelease);
         BOX_GPU_RELEASE(r->depth, wgpuTextureRelease);
         r->depth = wgpuDeviceCreateTexture(gpu->device, &(WGPUTextureDescriptor){
             .usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment,
@@ -259,10 +262,13 @@ WGPUTextureView box_gpu_receivers_depth(
             .mipLevelCount = 1,
             .sampleCount = 1
         });
-        r->depth_view = wgpuTextureCreateView(r->depth, NULL);
+        r->depth_view = box_gpu_depth_sample_view(r->depth);
+        r->depth_attachment = wgpuTextureCreateView(r->depth, NULL);
         r->depth_width = width;
         r->depth_height = height;
     }
+
+    *attachment = r->depth_attachment;
 
     return r->depth_view;
 }

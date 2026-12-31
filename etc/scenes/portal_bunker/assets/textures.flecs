@@ -1,0 +1,51 @@
+using box.texture
+
+// Textures of the bunker alone, made like those of the kit (kit/textures.flecs).
+
+// Grass: broad patches of lighter, yellower blades over fine speckle, 2 pattern units across
+BunkerTex_grass {
+  patches { nodes.Noise: {frequency: 4, octaves: 4, seed: 31} }
+  color { nodes.Ramp: {input: patches, keys: [{0.2, {165, 165, 165}}, {0.8, {255, 248, 214}}]} }
+  speckle { nodes.Noise: {frequency: 46, octaves: 1, seed: 32} }
+  blades { nodes.Remap: {input: speckle, from_min: 0, from_max: 1, to_min: 0.78, to_max: 1.05, clamp: true} }
+  speck { nodes.Combine: {r: blades, g: blades, b: blades, a_value: 1} }
+  albedo { nodes.Multiply: {a: color, b: speck} }
+  Graph: {output: albedo, width: 512}
+}
+
+// Bricks: 4 courses of 2 stretchers in running bond with light mortar, 1 pattern unit
+BunkerTex_bricks {
+  blocks { nodes.Blocks: {courses: 4, per_course: 2, stagger: 0.5, gap: 0.022, softness: 0.012, seed: 23} }
+  mask { nodes.Split: {input: blocks, channel: ChannelR} }
+  id { nodes.Split: {input: blocks, channel: ChannelG} }
+  tone { nodes.Remap: {input: id, from_min: 0, from_max: 1, to_min: 0.72, to_max: 0.96} }
+  pits { nodes.Noise: {frequency: 16, octaves: 3, seed: 24} }
+  wear { nodes.Remap: {input: pits, from_min: 0.2, from_max: 0.8, to_min: 0.86, to_max: 1, clamp: true} }
+  face { nodes.Multiply: {a: tone, b: wear} }
+  shade { nodes.Mix: {a_value: {1, 0, 0, 0}, b: face, factor: mask} }
+  albedo { nodes.Ramp: {input: shade, keys: [{0, {0, 0, 0}}, {1, {255, 255, 255}}]} }
+  Graph: {output: albedo, width: 512}
+}
+
+BunkerTex_bricks_normal {
+  blocks { nodes.Blocks: {courses: 4, per_course: 2, stagger: 0.5, gap: 0.022, softness: 0.012, seed: 23} }
+  mask { nodes.Split: {input: blocks, channel: ChannelR} }
+  normal { nodes.Normal: {height: mask, strength: 2.5} }
+  Graph: {output: normal, width: 512, format: GraphLinear}
+}
+
+// Screen: emissive scanlines over a 16 x 9 grid of lit and dim cells, 1 pattern unit
+BunkerTex_screen {
+  uv { nodes.Coords: {} }
+  v { nodes.Split: {input: uv, channel: ChannelG} }
+  lines { nodes.Multiply: {a: v, b_value: {150.796, 0, 0, 0}} }
+  wave { nodes.Sin: {input: lines} }
+  scan { nodes.Remap: {input: wave, from_min: -1, from_max: 1, to_min: 0.4, to_max: 1} }
+  cells { nodes.Blocks: {courses: 9, per_course: 16, gap: 0, softness: 0, seed: 29} }
+  id { nodes.Split: {input: cells, channel: ChannelG} }
+  lit { nodes.Step: {input: id, edge_value: {0.5, 0, 0, 0}} }
+  level { nodes.Remap: {input: lit, from_min: 0, from_max: 1, to_min: 0.25, to_max: 1} }
+  shade { nodes.Multiply: {a: scan, b: level} }
+  emissive { nodes.Ramp: {input: shade, keys: [{0, {0, 0, 0}}, {1, {255, 255, 255}}]} }
+  Graph: {output: emissive, width: 512}
+}

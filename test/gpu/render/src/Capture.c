@@ -7,7 +7,7 @@
 #include <bake_test.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
+#include "../../../../src/posix.h"
 #include "render.h"
 
 #define STB_IMAGE_IMPLEMENTATION

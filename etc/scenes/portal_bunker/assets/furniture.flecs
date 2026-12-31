@@ -1,0 +1,105 @@
+using box.transform
+using box.portal
+using box.geometry
+
+// The stairwell and the furniture of the barracks alone, a prefab per model like those of the kit
+// (kit/furniture.flecs)
+
+prefab BunkerModel_barracks_stairwell {
+  part_0 : KitMat_concrete { Position: {-0.8, 1.5, 1.74}; Box: {2.12, 0.2, 0.96} }
+  part_1 : KitMat_concrete { Position: {-0.8, 3.1, -1.74}; Box: {2.12, 0.2, 0.96} }
+  part_2 : KitMat_plaster { Position: {-0.8, 1.6, 0}; Box: {0.2, 3.2, 2.52} }
+  part_3 : KitMat_concrete { Position: {-0.8, 4.7, 1.74}; Box: {2.12, 0.2, 0.96} }
+  part_4 : KitMat_concrete { Position: {-0.8, 6.3, -1.74}; Box: {2.12, 0.2, 0.96} }
+  part_5 : KitMat_plaster { Position: {-0.8, 4.8, 0}; Box: {0.2, 3.2, 2.52} }
+}
+
+prefab BunkerModel_officeChair {
+  part_0 : KitMat_bezel { Position: {0, 0.015, 0}; Cylinder: {segments: 10, length: 0.03, radius: 0.27} }
+  part_1 : KitMat_metal { Position: {0, 0.225, 0}; Cylinder: {segments: 8, length: 0.39, radius: 0.03} }
+  part_2 : KitMat_bezel { Position: {0, 0.46, 0.02}; Box: {0.48, 0.08, 0.46} }
+  part_3 : KitMat_bezel { Position: {0, 0.8, -0.2}; Box: {0.44, 0.5, 0.06} }
+  part_4 : KitMat_metal { Position: {-0.23, 0.63, 0}; Box: {0.04, 0.04, 0.3} }
+  part_5 : KitMat_metal { Position: {0.23, 0.63, 0}; Box: {0.04, 0.04, 0.3} }
+  part_6 : KitMat_metal { Position: {-0.23, 0.555, 0}; Box: {0.03, 0.11, 0.03} }
+  part_7 : KitMat_metal { Position: {0.23, 0.555, 0}; Box: {0.03, 0.11, 0.03} }
+}
+
+prefab BunkerModel_confTable {
+  part_0 : KitMat_wood { Position: {0, 0.74, 0}; Box: {2.4, 0.05, 1} }
+  part_1 : KitMat_steel { Position: {-0.8, 0.37, 0}; Box: {0.12, 0.7, 0.6} }
+  part_2 : KitMat_steel { Position: {0.8, 0.37, 0}; Box: {0.12, 0.7, 0.6} }
+  part_3 : KitMat_steel { Position: {-0.8, 0.015, 0}; Box: {0.5, 0.03, 0.8} }
+  part_4 : KitMat_steel { Position: {0.8, 0.015, 0}; Box: {0.5, 0.03, 0.8} }
+  part_5 : KitMat_bezel { Position: {0, 0.77, 0}; Box: {0.36, 0.01, 0.14} }
+}
+
+prefab BunkerModel_confTableShort {
+  part_0 : KitMat_wood { Position: {0, 0.74, 0}; Box: {1.8, 0.05, 0.9} }
+  part_1 : KitMat_steel { Position: {-0.55, 0.37, 0}; Box: {0.12, 0.7, 0.55} }
+  part_2 : KitMat_steel { Position: {0.55, 0.37, 0}; Box: {0.12, 0.7, 0.55} }
+  part_3 : KitMat_steel { Position: {-0.55, 0.015, 0}; Box: {0.45, 0.03, 0.7} }
+  part_4 : KitMat_steel { Position: {0.55, 0.015, 0}; Box: {0.45, 0.03, 0.7} }
+  part_5 : KitMat_bezel { Position: {0, 0.77, 0}; Box: {0.3, 0.01, 0.12} }
+}
+
+prefab BunkerModel_sideboard {
+  part_0 : KitMat_wood { Position: {0, 0.42, 0}; Box: {1.4, 0.84, 0.45} }
+  part_1 : KitMat_crate { Position: {-0.35, 0.44, 0.23}; Box: {0.66, 0.7, 0.02} }
+  part_2 : KitMat_crate { Position: {0.35, 0.44, 0.23}; Box: {0.66, 0.7, 0.02} }
+  part_3 : KitMat_metal { Position: {-0.05, 0.55, 0.25}; Box: {0.02, 0.14, 0.02} }
+  part_4 : KitMat_metal { Position: {0.05, 0.55, 0.25}; Box: {0.02, 0.14, 0.02} }
+  part_5 : KitMat_containerBlue { Position: {0.35, 0.96, -0.04}; Box: {0.32, 0.24, 0.24} }
+  part_6 : KitMat_plaster { Position: {-0.4, 0.88, 0}; Box: {0.36, 0.08, 0.28} }
+}
+
+prefab BunkerModel_deskMonitor {
+  part_0 : KitMat_bezel { Position: {0, 0.78, 0}; Box: {0.22, 0.02, 0.16} }
+  part_1 : KitMat_bezel { Position: {0, 0.9, -0.03}; Box: {0.04, 0.22, 0.03} }
+  part_2 : KitMat_bezel { Position: {0, 1.08, 0}; Box: {0.6, 0.36, 0.04} }
+  part_3 : BunkerMat_screen { Position: {0, 1.08, 0.022}; Box: {0.56, 0.32, 0.005} }
+}
+
+prefab BunkerModel_mapTableSmall {
+  part_0 : KitMat_steel { Position: {0, 0.44, 0}; Box: {0.8, 0.84, 0.5} }
+  part_1 : KitMat_metal { Position: {0, 0.88, 0}; Box: {1, 0.04, 0.7} }
+  part_2 : KitMat_display { Position: {0, 0.902, 0}; Box: {0.92, 0.005, 0.62} }
+}
+
+prefab BunkerModel_whiteboard {
+  part_0 : KitMat_frame { Position: {0, 0.6, 0.015}; Box: {1.8, 1.2, 0.03} }
+  part_1 : KitMat_plaster { Position: {0, 0.6, 0.032}; Box: {1.74, 1.14, 0.005} }
+  part_2 : KitMat_metal { Position: {0, -0.015, 0.045}; Box: {1.2, 0.03, 0.06} }
+  part_3 : KitMat_containerRed { Position: {0.25, 0.01, 0.045}; Box: {0.13, 0.02, 0.02} }
+  part_4 : KitMat_containerBlue { Position: {0.42, 0.01, 0.045}; Box: {0.13, 0.02, 0.02} }
+}
+
+prefab BunkerModel_wallScreen {
+  part_0 : KitMat_bezel { Position: {0, 0.475, 0.03}; Box: {1.6, 0.95, 0.06} }
+  part_1 : BunkerMat_screen { Position: {0, 0.475, 0.062}; Box: {1.5, 0.85, 0.005} }
+}
+
+prefab BunkerModel_mapBoard {
+  part_0 : KitMat_frame { Position: {0, 0.6, 0.015}; Box: {2, 1.2, 0.03} }
+  part_1 : KitMat_panel { Position: {0, 0.6, 0.032}; Box: {1.92, 1.12, 0.005} }
+  part_2 : KitMat_containerRed { Position: {-0.6, 0.85, 0.037}; Box: {0.04, 0.04, 0.01} }
+  part_3 : KitMat_containerRed { Position: {-0.1, 0.4, 0.037}; Box: {0.04, 0.04, 0.01} }
+  part_4 : KitMat_containerBlue { Position: {0.35, 0.7, 0.037}; Box: {0.04, 0.04, 0.01} }
+  part_5 : KitMat_containerYellow { Position: {0.7, 0.3, 0.037}; Box: {0.04, 0.04, 0.01} }
+  part_6 : KitMat_containerBlue { Position: {0.2, 1, 0.037}; Box: {0.04, 0.04, 0.01} }
+}
+
+prefab BunkerModel_whiteboardSmall {
+  part_0 : KitMat_frame { Position: {0, 0.45, 0.015}; Box: {1.2, 0.9, 0.03} }
+  part_1 : KitMat_plaster { Position: {0, 0.45, 0.032}; Box: {1.14, 0.84, 0.005} }
+  part_2 : KitMat_metal { Position: {0, -0.015, 0.045}; Box: {0.8, 0.03, 0.06} }
+  part_3 : KitMat_containerRed { Position: {0.2, 0.01, 0.045}; Box: {0.13, 0.02, 0.02} }
+}
+
+prefab BunkerModel_mapBoardSmall {
+  part_0 : KitMat_frame { Position: {0, 0.4, 0.015}; Box: {1.3, 0.8, 0.03} }
+  part_1 : KitMat_panel { Position: {0, 0.4, 0.032}; Box: {1.24, 0.74, 0.005} }
+  part_2 : KitMat_containerRed { Position: {-0.35, 0.55, 0.037}; Box: {0.04, 0.04, 0.01} }
+  part_3 : KitMat_containerBlue { Position: {0.1, 0.25, 0.037}; Box: {0.04, 0.04, 0.01} }
+  part_4 : KitMat_containerYellow { Position: {0.4, 0.6, 0.037}; Box: {0.04, 0.04, 0.01} }
+}

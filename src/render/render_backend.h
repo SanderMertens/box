@@ -88,6 +88,14 @@ typedef struct box_render_gpu_counters_t {
                                  *   however many it has */
     int64_t star_fields;        /**< Star fields drawn, one per StarField of a view in each
                                  *   frame it renders; their draw calls count among draws */
+    int64_t sky_views;          /**< Sky view LUTs of views rendered, one per frame of a view
+                                 *   with a sky that sees the outdoors or whose aerial
+                                 *   perspective or fog reads it */
+    int64_t backgrounds;        /**< Environment backgrounds drawn, one per frame of a view with
+                                 *   a background that sees the outdoors, more through portals */
+    int64_t terrain_bakes;      /**< Terrain tiles whose cells of the bake atlas were baked: a
+                                 *   new tile, a changed material or a sun that turned */
+
     int64_t transmission_snapshots; /**< Snapshots recorded for transmission, before the first
                                  *   transmissive draw of a view and each later overlapping one,
                                  *   at most 4, taken when a fragment of their draws shows */

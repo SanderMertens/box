@@ -53,6 +53,7 @@
                     "prefab_seat_not_taken",
                     "view_follows_seat",
                     "get_out_and_walk",
+                    "seat_without_a_jump",
                     "blocked_side_exit",
                     "driver_deleted",
                     "car_deleted",
@@ -81,7 +82,8 @@
                     "pushes_crate_not_car",
                     "stands_on_crates_with_gap",
                     "stays_crouched_below_roof",
-                    "does_not_leave_seat_into_wall"
+                    "does_not_leave_seat_into_wall",
+                    "swims_onto_a_rim"
                 ]
             },
             {
@@ -97,6 +99,8 @@
                 "id": "Grab",
                 "testcases": [
                     "carries_and_puts_down",
+                    "carries_through_a_warp",
+                    "throws_through_a_warp_before_a_wall",
                     "charge_throws_farther",
                     "throws_joined_bodies",
                     "shares_key_with_use",
@@ -104,7 +108,8 @@
                     "wheel_lifts_its_car",
                     "held_body_does_not_block",
                     "released_below_feet",
-                    "lets_go"
+                    "lets_go",
+                    "heavy_stays"
                 ]
             },
             {
@@ -116,6 +121,7 @@
                     "body_on_floats",
                     "boat_leans_and_rises",
                     "boat_falls_into_the_water",
+                    "impacts_and_splashes",
                     "wet_propeller_needs_water",
                     "propeller_without_size",
                     "propeller_pushes_by_its_power",
@@ -123,6 +129,7 @@
                     "rotor_descends_through_its_wake",
                     "rotor_flies_and_lands",
                     "rotor_takes_off_after_held_down",
+                    "four_rotors_fly_and_turn",
                     "wing_lifts_by_its_angle",
                     "wings_fly_steadily",
                     "wings_roll_around",
@@ -136,6 +143,33 @@
                 ]
             },
             {
+                "id": "Sectors",
+                "testcases": [
+                    "overlapping_rooms_apart",
+                    "body_changes_room",
+                    "house_makes_rooms_solid",
+                    "room_changes",
+                    "room_moves_with_its_mover",
+                    "sleeper_goes_with_its_room",
+                    "walker_rides_in_a_room",
+                    "flyer_rides_in_a_room",
+                    "walker_rides_on_a_deck",
+                    "walker_keeps_footing_on_a_lean",
+                    "walker_keeps_feet_as_deck_leans",
+                    "walker_keeps_place_in_a_lift",
+                    "walker_keeps_place_in_a_lift_room",
+                    "loose_things_slide_as_a_ship_leans",
+                    "loose_things_rest_as_a_ship_gains_speed",
+                    "loose_things_feel_a_hit",
+                    "sensor_notices_its_sides",
+                    "sensor_is_not_solid",
+                    "hollow_body_carries",
+                    "triangles_of_a_body_are_one_shape",
+                    "kinematic_keeps_hole",
+                    "thrown_out_of_a_ship",
+                    "floats_in_water_found"
+                ]
+            }, {
                 "id": "Ragdoll",
                 "testcases": [
                     "falls_and_gets_up",

@@ -2,11 +2,15 @@
  * @file Terrain.c
  * @brief Tests for drawing a Terrain on the GPU backend: a bounded terrain of a known graph
  * renders its hills, tiles of adjacent levels meet without cracks, moving the focus refines the
- * tiles around it and drops far ones within the budget, and a shift of the world origin changes
- * nothing visible.
+ * tiles around it and drops far ones within the budget, a shift of the world origin changes
+ * nothing visible, the lamp of a room does not light the ground under the room, and the terrain
+ * crossing a room hides nothing of it seen through its window.
  *
- * The scenes are test/assets/terrain/bounded.flecs (hills seen from the south) and
- * test/assets/terrain/cracks.flecs (rugged ridges seen steeply from above over a magenta clear).
+ * The scenes are test/assets/terrain/bounded.flecs (hills seen from the south),
+ * test/assets/terrain/cracks.flecs (rugged ridges seen steeply from above over a magenta clear)
+ * test/assets/terrain/sector_lamp.flecs (flat ground under a room with a red lamp) and
+ * test/assets/terrain/sector_window.flecs (a red box in a room under the ground, seen through a
+ * window above it).
  */
 
 #include <box.h>
@@ -38,6 +42,10 @@
 
 /** Pixels that may differ by more than 4 in a channel after a shift, per thousand */
 #define TERRAIN_DIFF_PERMILLE (10)
+
+/** Largest difference of the red and the green channel of the grey ground under a red lamp it
+ * does not reach */
+#define TERRAIN_LAMP_TINT (8)
 
 /** Create a headless world that renders on the main thread into a capture surface, so the
  * backend evaluates the height graphs of the tiles, and run a scene script in it.
@@ -236,6 +244,48 @@ void Terrain_far_same_image(void) {
     stbi_image_free(pb);
     ecs_fini(a);
     ecs_fini(b);
+}
+
+void Terrain_sector_lamp_stays_in_room(void) {
+    // terrain/terrain_tiles
+    /* The terrain is outdoors wherever it is: a red lamp of a room without openings does not
+     * light the ground under the room, which keeps the grey of the ambient. */
+    ecs_world_t *world = terrain_world("test/assets/terrain/sector_lamp.flecs");
+    ecs_entity_t terrain = ecs_lookup(world, "terrain_sector_lamp.ground");
+    test_assert(terrain != 0);
+    terrain_settle(world, terrain);
+    unsigned char *px = terrain_frame(world, "terrain_sector_lamp.png");
+
+    const unsigned char *center = &px[((TERRAIN_HEIGHT / 2) * TERRAIN_WIDTH +
+        TERRAIN_WIDTH / 2) * 4];
+    printf("under the lamp: %d %d %d\n", center[0], center[1], center[2]);
+
+    test_assert(center[1] > 0);
+    test_assert(abs((int)center[0] - (int)center[1]) <= TERRAIN_LAMP_TINT);
+    terrain_expect_no_errors(world);
+    stbi_image_free(px);
+    ecs_fini(world);
+}
+
+void Terrain_sector_seen_through_window_under_terrain(void) {
+    // terrain/terrain_tiles
+    /* The terrain is outdoors: seen through the window of a room dug under it, the ground that
+     * crosses the room hides nothing of the room, so the red box on its floor shows. */
+    ecs_world_t *world = terrain_world("test/assets/terrain/sector_window.flecs");
+    ecs_entity_t terrain = ecs_lookup(world, "terrain_sector_window.ground");
+    test_assert(terrain != 0);
+    terrain_settle(world, terrain);
+    unsigned char *px = terrain_frame(world, "terrain_sector_window.png");
+
+    const unsigned char *center = &px[((TERRAIN_HEIGHT / 2) * TERRAIN_WIDTH +
+        TERRAIN_WIDTH / 2) * 4];
+    printf("through the window: %d %d %d\n", center[0], center[1], center[2]);
+
+    test_assert(center[0] > 64);
+    test_assert((int)center[0] > (int)center[1] + 32);
+    terrain_expect_no_errors(world);
+    stbi_image_free(px);
+    ecs_fini(world);
 }
 
 void Terrain_extract_reuses_heights(void) {

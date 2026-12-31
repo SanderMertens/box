@@ -14,6 +14,7 @@
 #include "bake.h"
 #include "lights.h"
 #include "packet_probe.h"
+#include "portal_lights.h"
 #include "stats.h"
 #include "../spatial/spatial.h"
 #include "../geometry/mesh_cache.h"
@@ -42,6 +43,9 @@ ECS_COMPONENT_DECLARE(RenderBake);
 /** Error of a LightBake whose bounces is out of range */
 #define BOX_BAKE_BOUNCES_ERROR "bounces must be 0 to 16"
 
+/** Error of a LightBake on a Sector that no mover carries */
+#define BOX_BAKE_MOVER_ERROR "LightBake on a Sector needs a mover (DynamicTransform) to carry it"
+
 /** Times the grid of a volume is placed again after its first placement before a warning that
  * LightBake does not follow streamed scenes */
 #define BOX_BAKE_STREAM_REGRIDS (16)
@@ -61,6 +65,8 @@ static void box_bake_volume_init(
     box_probe_scene_t *s)
 {
     box_bake_volume_t *v = (box_bake_volume_t*)s;
+    glm_mat4_identity(v->frame);
+    glm_mat4_identity(v->rows);
     ecs_vec_init_t(NULL, &v->valid, uint32_t, 0);
     ecs_vec_init_t(NULL, &v->checked, uint32_t, 0);
     ecs_vec_init_t(NULL, &v->queue, uint32_t, 0);
@@ -72,6 +78,7 @@ static void box_bake_volume_init(
     ecs_vec_init_t(NULL, &v->shown, uint32_t, 0);
     box_bake_light_record_init(&v->known);
     ecs_vec_init_t(NULL, &v->sorted, vec3, 0);
+    ecs_vec_init_t(NULL, &v->place_flags, bool, 0);
 }
 
 /** Place the probes of one axis of padded bounds on the lattice (k + 1/2) * spacing.
@@ -111,7 +118,7 @@ static double box_bake_axis(
  * @param out Receives the grid
  * @return Probes of the grid
  */
-static int32_t box_bake_place(
+int32_t box_bake_place(
     const vec3 min,
     const vec3 max,
     float spacing,
@@ -149,7 +156,7 @@ done:
     return result;
 }
 
-/** Get the world position of a probe of a volume.
+/** Get the position of a probe of a volume in the frame of its grid, the world for a scene.
  *
  * @param v The volume
  * @param index Index of the probe
@@ -194,7 +201,7 @@ static double box_bake_solid_angle(
     return 2.0 * atan2(num, den);
 }
 
-/** Check whether a point in the space of a unit mesh is enclosed by it: the generalized
+/** Check whether a point in the sector of a unit mesh is enclosed by it: the generalized
  * winding number of the mesh at the point, the solid angle of its triangles over 4 pi,
  * exceeds one half. Holds for meshes with small gaps, and either winding.
  *
@@ -298,26 +305,63 @@ done:
     return result;
 }
 
+/** Find the static shapes a box reaches that the captures of a volume show.
+ *
+ * @param world The world
+ * @param b The state, receives them in its hits
+ * @param v The volume
+ * @param min Minimum corner of the box
+ * @param max Maximum corner of the box
+ * @return Whether there are any
+ */
+static bool box_bake_hits(
+    const ecs_world_t *world,
+    box_render_bake_t *b,
+    const box_bake_volume_t *v,
+    const vec3 min,
+    const vec3 max)
+{
+    int32_t i, kept = 0, count = ecs_vec_count(&v->place_flags);
+    const box_portal_index_t *index = count
+        ? box_portal_index(ECS_CONST_CAST(ecs_world_t*, world))
+        : NULL;
+    ecs_vec_clear(&b->hits);
+    box_spatial_overlap_box(world, v->base.scene, min, max, &b->hits);
+    for (i = 0; index && i < ecs_vec_count(&b->hits); i ++) {
+        ecs_entity_t e = *ecs_vec_get_t(&b->hits, ecs_entity_t, i);
+        if (box_portal_owner_seen(box_sector_owner_code(index->sector, box_sector_owner(world, e)),
+            ecs_vec_first_t(&v->place_flags, bool), count))
+        {
+            *ecs_vec_get_t(&b->hits, ecs_entity_t, kept ++) = e;
+        }
+    }
+
+    if (index) {
+        ecs_vec_set_count_t(NULL, &b->hits, ecs_entity_t, kept);
+    }
+
+    return ecs_vec_count(&b->hits) != 0;
+}
+
 /** Check whether a position lies inside a static shape of a scene that the bake captures.
  *
  * @param world The world
  * @param b The state, owns the scratch of the overlap queries
  * @param cache The mesh cache
- * @param scene The scene
+ * @param v The volume of the scene
  * @param pos The position
  * @return Whether the position is inside
  */
-bool box_bake_occupied(
+static bool box_bake_occupied(
     const ecs_world_t *world,
     box_render_bake_t *b,
     const box_mesh_cache_t *cache,
-    ecs_entity_t scene,
+    const box_bake_volume_t *v,
     const vec3 pos)
 {
     bool result = false;
     int32_t h;
-    ecs_vec_clear(&b->hits);
-    box_spatial_overlap_box(world, scene, pos, pos, &b->hits);
+    box_bake_hits(world, b, v, pos, pos);
     for (h = 0; h < ecs_vec_count(&b->hits) && !result; h ++) {
         result = box_bake_inside(world, cache, *ecs_vec_get_t(&b->hits, ecs_entity_t, h), pos);
     }
@@ -341,17 +385,11 @@ bool box_bake_usable(
     const vec3 pos)
 {
     float reach = box_bake_reach(v);
-    ecs_entity_t scene = v->base.scene;
-    bool result = false;
     vec3 lo, hi;
     glm_vec3_subs(ECS_CONST_CAST(float*, pos), reach, lo);
     glm_vec3_adds(ECS_CONST_CAST(float*, pos), reach, hi);
-    ecs_vec_clear(&b->hits);
-    if (box_spatial_overlap_box(world, scene, lo, hi, &b->hits)) {
-        result = !box_bake_occupied(world, b, cache, scene, pos);
-    }
 
-    return result;
+    return box_bake_hits(world, b, v, lo, hi) && !box_bake_occupied(world, b, cache, v, pos);
 }
 
 /** Mark the probes of a volume that no static surface can use as invalid.
@@ -368,6 +406,11 @@ static void box_bake_validate(
     const box_mesh_cache_t *cache = box_mesh_cache_of(world);
     int32_t words = (v->probes + 31) / 32;
     int32_t i;
+    if (v->sector) {
+        box_bake_sector_validate(v);
+        goto done;
+    }
+
     ecs_vec_set_count_t(NULL, &v->valid, uint32_t, words);
     uint32_t *valid = ecs_vec_first(&v->valid);
     ecs_os_memset(valid, 0, words * ECS_SIZEOF(uint32_t));
@@ -380,6 +423,9 @@ static void box_bake_validate(
             v->valid_count ++;
         }
     }
+
+done:
+    return;
 }
 
 /** Count the probes a volume still has to bake: those of the pass being baked that were not
@@ -418,9 +464,11 @@ static void box_bake_status(
     bool same_error = box_probe_scene_error_same(&v->base, status->error);
     bool held = !v->compute && !v->converged && !v->base.error && v->probes;
     if (status->probes != v->probes || status->baked != baked || status->pass != pass ||
-        status->converged != v->converged || status->held != held || !same_error)
+        status->converged != v->converged || status->held != held || !same_error ||
+        status->captures != v->captures)
     {
         LightBakeStatus value = *status;
+        value.captures = v->captures;
         value.probes = v->probes;
         value.baked = baked;
         value.pass = pass;
@@ -589,6 +637,21 @@ static void box_bake_handle_free(
     v->base.sent = false;
 }
 
+/** Release a volume whose LightBake is gone: its handle and the light buffers of a sector grid.
+ *
+ * @param handles The handles of the volumes
+ * @param p The packet, receives the destroys
+ * @param s The volume
+ */
+static void box_bake_release(
+    box_render_handles_t *handles,
+    box_render_packet_t *p,
+    box_probe_scene_t *s)
+{
+    box_bake_handle_free(handles, p, s);
+    box_bake_sector_release((box_bake_volume_t*)s, p);
+}
+
 /** Write the SH irradiance of the hemisphere ambient of a view.
  *
  * The hemisphere mix(ground, sky, y / 2 + 1 / 2) is the irradiance over pi the forward pass
@@ -600,7 +663,7 @@ static void box_bake_handle_free(
  * @param l The lights of the view
  * @param out Receives the coefficients
  */
-static void box_bake_ambient(
+void box_bake_ambient(
     const box_render_view_lights_t *l,
     float out[BOX_RENDER_SH_COEFFICIENTS][4])
 {
@@ -638,6 +701,7 @@ static void box_bake_views(
         if (v->base.viewed && v->handle) {
             box_bake_ambient(&v->base.view, v->ambient);
             box_bake_scene_lights(b->lights_state, v->base.scene, &v->base.view, &v->lights);
+            box_bake_place_lights(b->lights_state, p, v->base.scene, &v->place, &v->lights);
         }
     }
 
@@ -681,6 +745,7 @@ static box_render_volume_desc_t* box_bake_desc(
     uint32_t size = (uint32_t)sizeof(box_render_volume_desc_t) + (uint32_t)words * 4u;
     box_render_volume_desc_t *desc = box_render_packet_resource(p, BOX_RENDER_VOLUME,
         create ? BOX_RENDER_CREATE : BOX_RENDER_UPDATE, v->handle, size);
+    ecs_os_memset_t(desc, 0, box_render_volume_desc_t);
     for (i = 0; i < 3; i ++) {
         desc->origin[i] = v->grid.origin[i];
         desc->size[i] = (uint32_t)v->grid.size[i];
@@ -693,6 +758,9 @@ static box_render_volume_desc_t* box_bake_desc(
     desc->environment = v->filled_env;
     ecs_os_memcpy(desc->sh, v->sh, ECS_SIZEOF(v->sh));
     ecs_os_memcpy(desc + 1, ecs_vec_first(&v->shown), words * ECS_SIZEOF(uint32_t));
+    if (v->sector_data) {
+        box_bake_sector_desc(ECS_CONST_CAST(box_bake_volume_t*, v), desc);
+    }
 
     return desc;
 }
@@ -813,6 +881,8 @@ done:
  * buffers it shares with the old grid. New probes start as the ambient, hidden, and are queued
  * with the probes of the bake that was in progress and those changes had queued.
  *
+ * The probes of a sector volume are valid inside its outline (box_bake_sector_validate).
+ *
  * @param world The world
  * @param b The state
  * @param p The packet
@@ -874,7 +944,7 @@ static void box_bake_resize(
 
     v->grid = *grid;
     v->probes = probes;
-    for (i = 0; i < probes; i ++) {
+    for (i = 0; !v->sector && i < probes; i ++) {
         vec3 pos;
         if (carry && box_bake_reindex(grid, &old, (uint32_t)i) != -1) {
             continue;
@@ -889,6 +959,10 @@ static void box_bake_resize(
 
     ecs_vec_fini_t(NULL, &v->valid, uint32_t);
     v->valid = valid;
+    if (v->sector) {
+        box_bake_sector_validate(v);
+    }
+
     box_bake_clear(v);
     v->completed = v->submitted = v->passes;
     ecs_vec_clear(&v->members);
@@ -973,22 +1047,34 @@ static void box_bake_update(
     v->placed = true;
     v->probe_spacing = bake->probe_spacing;
     v->bounds_padding = bake->bounds_padding;
-    if (probes == v->probes && !ecs_os_memcmp_t(&grid, &v->grid, box_bake_grid_t)) {
+    box_bake_regrid(it->world, b, p, v, &grid, probes, carry);
+}
+
+void box_bake_regrid(
+    const ecs_world_t *world,
+    box_render_bake_t *b,
+    box_render_packet_t *p,
+    box_bake_volume_t *v,
+    const box_bake_grid_t *grid,
+    int32_t probes,
+    bool carry)
+{
+    if (probes == v->probes && !ecs_os_memcmp_t(grid, &v->grid, box_bake_grid_t)) {
         goto done;
     }
 
-    box_bake_stream_warn(it->world, v);
+    box_bake_stream_warn(world, v);
 
-    if (v->base.sent && v->probes && probes && grid.spacing == v->grid.spacing) {
-        box_bake_resize(it->world, b, p, v, &grid, probes, carry);
+    if (v->base.sent && v->probes && probes && grid->spacing == v->grid.spacing) {
+        box_bake_resize(world, b, p, v, grid, probes, carry);
         goto done;
     }
 
-    v->grid = grid;
+    v->grid = *grid;
     v->probes = probes;
     v->base.sent = false;
     if (probes) {
-        box_bake_validate(it->world, b, v);
+        box_bake_validate(world, b, v);
         if (!v->handle) {
             v->handle = box_render_handles_take(&b->volumes.handles);
         }
@@ -1021,6 +1107,8 @@ static void box_bake_volume_fini(
     ecs_vec_fini_t(NULL, &v->shown, uint32_t);
     box_bake_light_record_fini(&v->known);
     ecs_vec_fini_t(NULL, &v->sorted, vec3);
+    ecs_vec_fini_t(NULL, &v->place_flags, bool);
+    box_bake_sector_fini(v);
 }
 
 /** Order picks farthest first, so the nearest probe is the last.
@@ -1123,8 +1211,19 @@ static void box_bake_pick(
     for (i = n - 1; i >= n - count; i --) {
         box_render_probe_capture_t *out = ecs_vec_append_t(
             NULL, &p->probes, box_render_probe_capture_t);
+        ecs_os_memset_t(out, 0, box_render_probe_capture_t);
         out->index = queue[i];
         box_bake_probe_position(v, queue[i], out->position);
+        if (v->sector) {
+            vec3 grid;
+            glm_vec3_copy(out->position, grid);
+            glm_mat4_mulv3(ECS_CONST_CAST(vec4*, v->frame), grid, 1.0f, out->position);
+            out->turned = true;
+            glm_vec3_copy(v->frame[0], out->axes[0]);
+            glm_vec3_copy(v->frame[1], out->axes[1]);
+            glm_vec3_copy(v->frame[2], out->axes[2]);
+        }
+
         for (k = 0; k < 3; k ++) {
             out->position[k] = (float)((double)out->position[k] - p->origin[k]);
         }
@@ -1147,8 +1246,12 @@ static const char* box_bake_error(
 {
     bool size = v->capture_size >= 1 && v->capture_size <= BOX_BAKE_SIZE_MAX;
     bool bounces = v->bounces >= 0 && v->bounces <= BOX_BAKE_BOUNCES_MAX;
+    const char *result = !size ? BOX_BAKE_SIZE_ERROR : !bounces ? BOX_BAKE_BOUNCES_ERROR : NULL;
+    if (!result && v->sector && !v->mover) {
+        result = BOX_BAKE_MOVER_ERROR;
+    }
 
-    return !size ? BOX_BAKE_SIZE_ERROR : !bounces ? BOX_BAKE_BOUNCES_ERROR : NULL;
+    return result;
 }
 
 /** Add a batch of captures of the pass of a volume whose probes are queued to the packet.
@@ -1178,7 +1281,7 @@ static void box_bake_batch(
         batch->target = v->first ^ (pass & 1);
     }
 
-    batch->scene = v->base.scene;
+    batch->scene = v->sector ? v->sector_scene : v->base.scene;
     batch->size = v->capture_size;
     batch->lights = batch->source == BOX_RENDER_BAKE_BLACK ? v->lights.first : v->lights.later;
     batch->lights.enabled = true;
@@ -1186,9 +1289,13 @@ static void box_bake_batch(
     batch->baked_count = v->lights.baked_count;
     batch->baked_directional = v->lights.baked_directional;
     batch->environment = v->base.env_handle;
+    batch->sector = v->sector != 0;
+    batch->sector_index = box_bake_sector_index(v);
+    batch->place = v->place;
     for (int32_t k = 0; k < 3; k ++) {
-        batch->bounds_min[k] = (float)((double)v->min[k] - p->origin[k]);
-        batch->bounds_max[k] = (float)((double)v->max[k] - p->origin[k]);
+        double shift = batch->sector ? 0.0 : p->origin[k];
+        batch->bounds_min[k] = (float)((double)v->min[k] - shift);
+        batch->bounds_max[k] = (float)((double)v->max[k] - shift);
     }
 
     batch->first = ecs_vec_count(&p->probes);
@@ -1313,6 +1420,7 @@ static void box_bake_captured(
         }
 
         uint8_t *done = ecs_vec_get_t(&v->done, uint8_t, (int32_t)r->probe);
+        v->captures ++;
         if (*done == r->pass) {
             (*done) ++;
             v->reported[r->pass] ++;
@@ -1470,10 +1578,44 @@ static void box_bake_display(
     for (i = 0; i < count; i ++) {
         box_render_view_t *rv = ecs_vec_get_t(&p->views, box_render_view_t, i);
         const box_bake_volume_t *v = rv->volume ? box_bake_find(b, rv->scene) : NULL;
+        int32_t a;
         if (v) {
             rv->volume_buffer = (uint32_t)v->display;
         }
+
+        for (a = 0; rv->sector_volume && a < box_probe_scenes_count(&b->volumes); a ++) {
+            v = box_probe_scenes_get(&b->volumes, a);
+            if (v->sector && v->handle == rv->sector_volume) {
+                rv->sector_volume_buffer = (uint32_t)v->display;
+            }
+        }
     }
+}
+
+/** Take the sectors the volume of a scene shows in this frame: the place of the outdoors, as one
+ * grid holds one of the sectors that share a position.
+ *
+ * @param world The world
+ * @param p The packet, receives the flags of the place
+ * @param v The volume
+ * @return Whether they changed
+ */
+static bool box_bake_shown(
+    ecs_world_t *world,
+    box_render_packet_t *p,
+    box_bake_volume_t *v)
+{
+    bool result;
+    box_render_place(world, p, v->base.scene, 0, &v->place);
+    result = v->place.key != v->place_key;
+    v->place_key = v->place.key;
+    ecs_vec_set_count_t(NULL, &v->place_flags, bool, v->place.count);
+    if (v->place.count) {
+        ecs_os_memcpy_n(ecs_vec_first(&v->place_flags),
+            ecs_vec_get_t(&p->sunlit, bool, v->place.first), bool, v->place.count);
+    }
+
+    return result;
 }
 
 /** Keep a volume per scene with LightBake and point the views at the volume of their scene.
@@ -1495,8 +1637,14 @@ static void BoxRenderExtractBake(
     ecs_iter_t qit = ecs_query_iter(world, b->bakes);
     while (ecs_query_next(&qit)) {
         const LightBake *bakes = ecs_field(&qit, LightBake, 0);
+        bool sectors = Sector && ecs_table_has_id(world, qit.table, Sector);
         int32_t row;
-        for (row = 0; row < qit.count; row ++) {
+        for (row = 0; sectors && row < qit.count; row ++) {
+            box_bake_sector_update(world, b, p, box_view_scene_field(&qit, 1, row),
+                qit.entities[row], &bakes[row]);
+        }
+
+        for (row = 0; !sectors && row < qit.count; row ++) {
             box_bake_volume_t *v = box_probe_scenes_take(&b->volumes,
                 box_view_scene_field(&qit, 1, row), qit.entities[row]);
             if (!v) {
@@ -1522,12 +1670,18 @@ static void BoxRenderExtractBake(
             }
 
             uint64_t revision = box_spatial_static_revision(world, v->base.scene);
+            bool stale = box_bake_shown(world, p, v) && v->placed;
             if (!v->placed || revision != v->revision ||
                 v->probe_spacing != bakes[row].probe_spacing ||
                 v->bounds_padding != bakes[row].bounds_padding)
             {
                 v->revision = revision;
                 box_bake_update(it, b, p, v, &bakes[row]);
+            }
+
+            if (stale && v->probes) {
+                box_bake_validate(world, b, v);
+                v->base.sent = false;
             }
         }
     }
@@ -1541,15 +1695,22 @@ static void BoxRenderExtractBake(
     }
 
     box_bake_views(world, b, p);
+    box_bake_sector_views(world, b, p);
     for (i = 0; i < box_probe_scenes_count(&b->volumes); i ++) {
         box_bake_volume_t *v = box_probe_scenes_get(&b->volumes, i);
         box_probe_scene_environment(world, &v->base, v->environment);
         box_bake_send(p, v);
     }
 
+    box_bake_sector_frames(b, p);
     box_bake_changes(world, b);
     for (i = 0; i < box_probe_scenes_count(&b->volumes); i ++) {
-        box_bake_lights(b, box_probe_scenes_get(&b->volumes, i));
+        box_bake_volume_t *v = box_probe_scenes_get(&b->volumes, i);
+        if (v->sector) {
+            box_bake_sector_lights(v);
+        } else {
+            box_bake_lights(b, v);
+        }
     }
 
     box_bake_progress(it, b, p);
@@ -1586,7 +1747,7 @@ void box_render_bake_init(
         .first_handle = 1,
         .init = box_bake_volume_init,
         .fini = box_bake_volume_fini,
-        .release = box_bake_handle_free
+        .release = box_bake_release
     });
     ecs_vec_init_t(NULL, &b->picks, box_bake_pick_t, 0);
     ecs_vec_init_t(NULL, &b->hits, ecs_entity_t, 0);

@@ -14,7 +14,7 @@
 #define BOX_PHYSICS_OVERSPIN (1.02f)
 
 /** Speed forward from which a wheel turns into a slide by its whole caster */
-#define BOX_PHYSICS_CASTER_SPEED (4.0f)
+#define BOX_PHYSICS_CASTER_SPEED (8.0f)
 
 /** Where the slide is taken for the caster, in distances of the wheel ahead of the center: behind
  * it the turning of the body damps the steering, ahead of it the body swings
@@ -134,8 +134,7 @@ void box_physics_wheel_update(
     DriveControls controls = set ? *set : (DriveControls){0};
     if (above) {
         if (!b3Joint_IsValid(body->joint)) {
-            box_physics_wheel_join(ecs_singleton_get(world, PhysicsState)->world, wheel, body,
-                above);
+            box_physics_wheel_join(b3Body_GetWorld(above->id), wheel, body, above);
         }
 
         const Gearbox *gearbox = ecs_get(world, root, Gearbox);

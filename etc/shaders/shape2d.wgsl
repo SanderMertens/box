@@ -1,8 +1,24 @@
 // 2D shapes: instanced unit quads shaded with the analytic signed distance of a rounded
 // rectangle (Rect, Circle) or a line segment, anti-aliased over the screen footprint of each
 // fragment so edges stay crisp at any scale, distance and angle.
-#include "include/view.wgsl"
+//
+// The coplanar layers of a group (a screen and the shapes and texts on it, render/plane.c) are
+// placed on the plane of its anchor (plane_position) and told apart by their rank in the draw
+// order of their tree (ranked_depth).
+//
+// A shape is seen through the fog between it and the eye as the meshes around it are (fogged):
+// the fog of the sector it is in (sectors.wgsl) and that of the fog volumes (fog_blend.wgsl).
+//
+// In a view that scales or tone maps its image the colors of a shape are display values: they
+// are taken back to the HDR values the exposure and the operator of the view map to them
+// (displayed), so in clear air a screen shows its authored colors whatever the exposure, and
+// its bright strokes are bright HDR values that bloom and that the fog dims less than a lit
+// wall. A view without, such as a HUD, draws them as they are.
+#include "include/lights.wgsl"
 #include "include/render_origin.wgsl"
+#include "include/sectors.wgsl"
+#include "include/fog_blend.wgsl"
+#include "include/tonemap_curve.wgsl"
 #include "include/math.wgsl"
 
 // BlendMode of the pipeline: the output is shaped for the blend equation it is drawn with.
@@ -13,6 +29,9 @@ override blend_mode: u32 = 0u;
 override polygon: bool = false;
 
 @group(0) @binding(0) var<uniform> view: View;
+
+// The clamping trilinear sampler the froxel grid is looked up with (fog_froxels)
+@group(0) @binding(10) var aerial_sampler: sampler;
 
 // Depth slope in pixels the depth of an instance is lifted by per rank
 const rank_slope: f32 = 1.0 / 64.0;
@@ -27,6 +46,10 @@ struct Clip {
     y: vec4f,
     area: vec4f,
 };
+
+// Part of the magnitude of the positions involved a vertex may stand off the plane of its layer
+// group and still be moved onto it: 16 times the rounding of an f32 value
+const plane_tolerance: f32 = 1.0 / 1048576.0;
 
 // Most nested clips a fragment intersects, BOX_RENDER_CLIP_DEPTH
 const clip_depth: u32 = 16u;
@@ -56,6 +79,8 @@ struct Shape2DShading {
     uv: vec4f,
     color: vec2u,
     ids: vec2u,
+    // x: index of the plane record of its layer group in the clip buffer, 0 for none
+    plane: vec4u,
 };
 
 @group(2) @binding(0) var<storage, read> transforms: array<Shape2DTransform>;
@@ -91,6 +116,11 @@ struct VertexOut {
     @location(11) @interpolate(flat) rank: u32,
     // Index of the polygon record of a polygon, 0 for any other shape
     @location(12) @interpolate(flat) record: u32,
+    // Position relative to the render origin, as the meshes
+    // rebuild it: where the fog is looked up
+    @location(13) fog_world: vec3f,
+    // Unit normal of the plane of the shape, zero for a degenerate model matrix
+    @location(14) @interpolate(flat) normal: vec3f,
 };
 
 struct FragmentOut {
@@ -104,6 +134,41 @@ fn pixels_per_unit(mvp: mat4x4f, clip: vec4f, dir: vec2f) -> f32 {
     let w = max(clip.w, 1e-6);
     let ndc = (d.xy * w - clip.xy * d.w) / (w * w);
     return select(0.0, length(ndc * 0.5 * view.viewport.xy), clip.w > 1e-6);
+}
+
+// Clip position of a point of a 2D shape on the plane of its layer group: the plane record
+// (box_render_plane_t) at index of the clip buffer holds the origin of the anchor of the group in
+// the local frame and the unit normal of its plane.
+//
+// The layers of a group are coplanar, but the world transform of each one rounds to f32 on its
+// own, which puts it off the plane of the anchor by some 1e-7 of its distance from the local
+// origin, more than the rank lift of ranked_depth far out. The point is moved onto the plane
+// along its normal and placed from the origin of the anchor, which every layer of the group
+// projects alike, so the rank alone orders the layers. A point that stands off the plane by more
+// than that rounding (plane_tolerance), a layer that is not coplanar, keeps its own position, as
+// does a point without a plane record.
+//
+// model is the model matrix relative to the render origin, point the position in it and own its
+// clip position. The anchor of the record is a world position.
+fn plane_position(index: u32, model: mat4x4f, point: vec4f, own: vec4f) -> vec4f {
+    var result = own;
+    if (index != 0u && index < arrayLength(&clips)) {
+        let record = clips[index];
+        let normal = record.y.xyz;
+        let o = render_origin(view.origin);
+        let anchor = (record.x.xyz - vec3f(o.whole)) - o.rest;
+
+        // The origins are near each other and their difference exact
+        let offset = (model[3].xyz - anchor) + (model * vec4f(point.xy, 0.0, 0.0)).xyz;
+        let off = dot(normal, offset);
+        let reach = max(max(abs(record.x.x), abs(record.x.y)), abs(record.x.z)) + length(offset);
+        if (any(normal != vec3f(0.0)) && abs(off) <= plane_tolerance * reach) {
+            let on = offset - normal * off;
+            result = view.view_proj * vec4f(anchor, 1.0) + view.view_proj * vec4f(on, 0.0);
+        }
+    }
+
+    return result;
 }
 
 @vertex fn vs(v: VertexIn) -> VertexOut {
@@ -175,8 +240,11 @@ fn pixels_per_unit(mvp: mat4x4f, clip: vec4f, dir: vec2f) -> f32 {
     let pad = select(vec2f(0.0), grow, (ppu > vec2f(0.0)) & vec2<bool>(!glyph));
     let q = edge + corner * pad;
     let point = vec4f(origin + dir_x * q.x + dir_y * q.y, 0.0, 1.0);
-    o.pos = mvp * point;
+    o.pos = plane_position(inst.plane.x, model, point, mvp * point);
     o.world = (model * point).xyz;
+    o.fog_world = o.world;
+    let across = cross(model[0].xyz, model[1].xyz);
+    o.normal = select(vec3f(0.0), normalize(across), dot(across, across) > 0.0);
     o.clip = inst.ids.x;
     o.rank = inst.ids.y;
     o.local = q + bounds.xy;
@@ -334,7 +402,20 @@ fn clip_coverage(first: u32, world: vec3f, world_dx: vec3f, world_dy: vec3f) -> 
     return cover;
 }
 
-fn output(color: vec3f, alpha: f32, cover: f32) -> vec4f {
+// The HDR color of a display color in a view that scales or tone maps its image (View.display):
+// what the exposure and the operator of the view map back to it. A Multiply, Screen or Min
+// color is a factor of the target, not a light, and keeps its value, as do the colors of a view
+// without.
+fn displayed(color: vec3f) -> vec3f {
+    if (view.display.z == 0.0 || blend_mode == 4u || blend_mode == 5u || blend_mode == 7u) {
+        return color;
+    }
+
+    return display_to_hdr(color, view.display.x, u32(view.display.y + 0.5));
+}
+
+fn output(display: vec3f, alpha: f32, cover: f32) -> vec4f {
+    let color = displayed(display);
     switch blend_mode {
         case 2u: {
             return vec4f(color * cover, alpha);
@@ -351,9 +432,49 @@ fn output(color: vec3f, alpha: f32, cover: f32) -> vec4f {
     }
 }
 
-// Depth of a fragment lifted over the coplanar elements of its tree drawn before it. A floating
-// element, with the top bit of its rank set, is nearest in an orthographic view, so it draws over
-// everything the view drew before it and under the floating elements drawn after it.
+// Output of a fragment seen through the fog between it and the eye, shaped for the blend equation
+// as sector_fogged and fog_blended shape the color of a mesh (mesh_common.wgsl).
+//
+// The fog of the sectors is that of the sector on the side of the plane of the shape that faces the
+// eye (sector_fragment), so a screen on a wall belongs to the room it is seen from. The fog volumes
+// come after it, as for a mesh. Every 2D shape draws after the fog apply draw, an Opaque one with
+// the AlphaBlend equation, so each adds the fog volumes in front of itself, whatever its blend
+// mode. The shadow of a shape is fogged as a shape: drawn over the surface it falls on, it
+// darkens that surface and leaves the fog in front of it.
+//
+// A view without sectors and fog volumes, such as a HUD, leaves the output as it is.
+fn fogged(out: vec4f, f: VertexOut) -> vec4f {
+    // A Multiply or Min fragment would tint the fog in front of the target, it is left as it is
+    if (blend_mode == 4u || blend_mode == 7u) {
+        return out;
+    }
+
+    let toward = dot(f.normal, view.camera.xyz - f.fog_world) >= 0.0;
+    sector_fragment(f.fog_world, select(-f.normal, f.normal, toward), 0u);
+    let sector = sector_fog(f.fog_world);
+    let volumes = fog_froxels(f.pos, f.fog_world);
+
+    // The light the sector scatters in passes the fog volumes in front of it
+    let transmittance = sector.w * volumes.a;
+    let inscatter = sector.rgb * volumes.a + volumes.rgb;
+    switch blend_mode {
+        case 0u, 1u: {
+            return vec4f(out.rgb * transmittance + inscatter, out.a);
+        }
+        case 2u: {
+            return vec4f(out.rgb * transmittance + inscatter * out.a, out.a);
+        }
+        default: {
+            return vec4f(out.rgb * transmittance, out.a);
+        }
+    }
+}
+
+// Depth of a fragment lifted over the coplanar elements of its tree drawn before it. The layers
+// of a group lie on one plane (plane_position), so the lift needs to clear only the precision of
+// the depth; other coplanar elements of a tree are each off by the rounding of their transform.
+// A floating element, with the top bit of its rank set, is nearest in an orthographic view, so it
+// draws over everything the view drew before it and under the floating elements drawn after it.
 fn ranked_depth(depth: f32, rank: u32) -> f32 {
     let ortho = view.lights.w == 1u;
     let order = rank & 0x7fffffffu;
@@ -364,6 +485,10 @@ fn ranked_depth(depth: f32, rank: u32) -> f32 {
 }
 
 @fragment fn fs(f: VertexOut) -> FragmentOut {
+    if (view_cut(f.pos)) {
+        discard;
+    }
+
     let depth = ranked_depth(f.pos.z, f.rank);
     let world_dx = dpdx(f.world);
     let world_dy = dpdy(f.world);
@@ -408,7 +533,7 @@ fn ranked_depth(depth: f32, rank: u32) -> f32 {
         discard;
     }
 
-    return FragmentOut(output(color, alpha, cover), depth);
+    return FragmentOut(fogged(output(color, alpha, cover), f), depth);
 }
 
 // Distance of a point to one edge of a polygon, squared, with the vector from the nearest point of
@@ -509,6 +634,10 @@ fn polygon_distance(index: u32, p: vec2f) -> vec4f {
 // footprint of the fragment along its gradient, with the border, the image over the bounds, the
 // tint and the clip of fs.
 @fragment fn fs_polygon(f: VertexOut) -> FragmentOut {
+    if (view_cut(f.pos)) {
+        discard;
+    }
+
     let depth = ranked_depth(f.pos.z, f.rank);
     let world_dx = dpdx(f.world);
     let world_dy = dpdy(f.world);
@@ -541,12 +670,16 @@ fn polygon_distance(index: u32, p: vec2f) -> vec4f {
         discard;
     }
 
-    return FragmentOut(output(color, alpha, cover), depth);
+    return FragmentOut(fogged(output(color, alpha, cover), f), depth);
 }
 
 // The shadows of Polygon2D shapes: the Gaussian falloff of the distance to the outline moved by
 // the offset and grown by the spread, cut out by the polygon.
 @fragment fn fs_shadow_polygon(f: VertexOut) -> FragmentOut {
+    if (view_cut(f.pos)) {
+        discard;
+    }
+
     let depth = ranked_depth(f.pos.z, f.rank);
     let world_dx = dpdx(f.world);
     let world_dy = dpdy(f.world);
@@ -583,7 +716,7 @@ fn polygon_distance(index: u32, p: vec2f) -> vec4f {
         discard;
     }
 
-    return FragmentOut(output(f.color.rgb, alpha, cover), depth);
+    return FragmentOut(fogged(output(f.color.rgb, alpha, cover), f), depth);
 }
 
 // Texture coordinate of a position along one axis of a sliced image and its rate of change per
@@ -619,6 +752,10 @@ fn slice_axis(p: f32, edges: vec4f, coords: vec4f, period: f32, half: f32) -> ve
 // The 2D shapes with an ImageSlice: fs with the texel of the part of the nine slice image under
 // the fragment, transparent in the center of a hollow one.
 @fragment fn fs_slice(f: VertexOut) -> FragmentOut {
+    if (view_cut(f.pos)) {
+        discard;
+    }
+
     let depth = ranked_depth(f.pos.z, f.rank);
     let world_dx = dpdx(f.world);
     let world_dy = dpdy(f.world);
@@ -668,12 +805,16 @@ fn slice_axis(p: f32, edges: vec4f, coords: vec4f, period: f32, half: f32) -> ve
         discard;
     }
 
-    return FragmentOut(output(color, alpha, cover), depth);
+    return FragmentOut(fogged(output(color, alpha, cover), f), depth);
 }
 
 // The shadows of the 2D shapes, drawn by pipelines of their own: no texture samples and none of
 // the shape and glyph coverage of fs, only the blurred shadow box cut out by its element.
 @fragment fn fs_shadow(f: VertexOut) -> FragmentOut {
+    if (view_cut(f.pos)) {
+        discard;
+    }
+
     let depth = ranked_depth(f.pos.z, f.rank);
     let world_dx = dpdx(f.world);
     let world_dy = dpdy(f.world);
@@ -697,5 +838,5 @@ fn slice_axis(p: f32, edges: vec4f, coords: vec4f, period: f32, half: f32) -> ve
         discard;
     }
 
-    return FragmentOut(output(f.color.rgb, alpha, cover), depth);
+    return FragmentOut(fogged(output(f.color.rgb, alpha, cover), f), depth);
 }

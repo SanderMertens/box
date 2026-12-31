@@ -40,6 +40,8 @@ typedef struct box_gpu_cull_pool_key_t {
     uint32_t instances;             /**< Instance page of the batch */
     uint32_t surface;               /**< The batch draws parametric surfaces */
     uint32_t dormant;               /**< The draw is dormant */
+    uint32_t sector;                /**< Owner code of the batch, whose portal region the draws of
+                                     *   a view test, 0 for casters */
     uint8_t flags[8];               /**< Cutout, wind, range, shadow, data, late phase, texture
                                      *   blend and layers of the batch */
 } box_gpu_cull_pool_key_t;
@@ -133,7 +135,7 @@ done:
 }
 
 /** Check whether a draw of a cull view is dormant: a draw of a frustum with a history whose
- * batch is dormant (box_gpu_cull_batch_dormant).
+ * batch is dormant (box_gpu_cull_batch_dormant), unless the view has portal marks.
  *
  * @param gpu The backend
  * @param cv The cull view
@@ -145,7 +147,9 @@ static bool box_gpu_cull_pool_dormant(
     const box_gpu_cull_view_t *cv,
     const box_gpu_cull_draw_t *d)
 {
-    return (cv->flags & BOX_GPU_CULL_HISTORY) && !d->skip && d->args != UINT32_MAX &&
+    const uint32_t flags = cv->flags & (BOX_GPU_CULL_HISTORY | BOX_GPU_CULL_MARKED);
+
+    return flags == BOX_GPU_CULL_HISTORY && !d->skip && d->args != UINT32_MAX &&
         box_gpu_cull_batch_dormant(gpu, d->batch);
 }
 
@@ -215,6 +219,7 @@ static int32_t box_gpu_cull_pool_find(
     key.instances = b->instances;
     key.surface = b->surface;
     key.dormant = d->dormant;
+    key.sector = casters ? 0 : b->sector;
     key.flags[0] = b->cutout | ((!casters && b->clip_only) << 1);
     key.flags[1] = b->wind;
     key.flags[2] = box_render_batch_ranged(b);
@@ -285,7 +290,8 @@ static void box_gpu_cull_pool_runs(
             args[2] = 0;
             args[3] = gpu->first_instance ? p->base[mode] : 0;
             args[4] = args[3];
-            args[5] = 0;
+            args[BOX_GPU_DRAW_ASSETS] = 0;
+            args[BOX_GPU_DRAW_OWNER] = 0;
         }
     }
 }

@@ -7,15 +7,15 @@
  */
 
 #include "controllers.h"
-#include "../physics/physics.h"
+#include "mover_space.h"
 #include <float.h>
 #include <math.h>
 
 /** Greatest force a body pushes a dynamic body with, enough for a crate but not for a car */
 #define BOX_MOVER_FORCE (500.0f)
 
-/** Planes a move keeps at the most */
-#define BOX_MOVER_PLANES (32)
+/** Planes a move keeps at the most, as many as Box3D finds on one shape, such as a whole room */
+#define BOX_MOVER_PLANES (64)
 
 /** Times a move is solved against the planes around it at the most */
 #define BOX_MOVER_ITERATIONS (5)
@@ -39,9 +39,13 @@
 /** Distance below the feet within which a body counts as ground that will catch them */
 #define BOX_MOVER_DEPTH (10000.0f)
 
+/** Rise per unit walked of the steepest walkable slope, with a margin: the rest is a step */
+#define BOX_MOVER_SLOPE (1.05f)
+
 /** State of one move */
 typedef struct box_mover_t {
     b3WorldId world;    /**< The Box3D world */
+    box_mover_space_t space; /**< The same with its frame, which the move is in */
     b3BodyId own;       /**< Body of the controlled entity itself, which is ignored */
     b3BodyId held;      /**< Body it carries with a Grabber, which is ignored */
     b3Capsule capsule;  /**< The capsule relative to the feet */
@@ -57,6 +61,7 @@ typedef struct box_mover_ground_t {
     const box_mover_t *mover; /**< The move */
     bool hit;                 /**< There is any */
     b3Pos point;              /**< Where it was hit */
+    b3BodyId body;            /**< The body that was hit */
     float up;                 /**< Upward component of its normal */
 } box_mover_ground_t;
 
@@ -64,13 +69,17 @@ typedef struct box_mover_ground_t {
  *
  * @param world The world
  * @param body The body
+ * @param feet The bottom of the body
  * @param m The move, written
+ * @return The feet in the frame of the space of the body
  */
-static void box_mover_init(
-    const ecs_world_t *world,
+static b3Pos box_mover_init(
+    ecs_world_t *world,
     const box_controller_body_t *body,
+    const Position *feet,
     box_mover_t *m)
 {
+    Position center = { feet->x, feet->y + (double)body->radius, feet->z };
     const PhysicsBody *own = ecs_get(world, body->entity, PhysicsBody);
     const Grabber *grabber = ecs_get(world, body->entity, Grabber);
     const PhysicsBody *held = grabber && grabber->held && ecs_is_alive(world, grabber->held) ?
@@ -78,12 +87,15 @@ static void box_mover_init(
     float low = body->step + body->radius;
     float high = fmaxf(body->height - body->radius, low);
     *m = (box_mover_t){
-        .world = ecs_singleton_get(world, PhysicsState)->world,
         .own = own ? own->id : b3_nullBodyId,
         .held = held ? held->id : b3_nullBodyId,
         .capsule = { { 0, low, 0 }, { 0, high, 0 }, body->radius },
         .upright = body->upright
     };
+    box_mover_space_find(world, body->entity, &center, &m->space);
+    m->world = m->space.world;
+
+    return box_mover_space_enter(&m->space, feet);
 }
 
 /** Accept the shapes that are not of the controlled entity itself or carried by it.
@@ -168,6 +180,7 @@ static float box_mover_hit(
     if (counts) {
         ground->hit = true;
         ground->point = point;
+        ground->body = b3Shape_GetBody(shape);
         ground->up = normal.y;
     }
 
@@ -181,13 +194,15 @@ static float box_mover_hit(
  * @param feet The feet
  * @param reach Distance below the feet to look at
  * @param height Receives the height of the ground above the feet
+ * @param body Receives its body
  * @return Whether there is ground
  */
 static bool box_mover_ground(
     const box_mover_t *m,
     b3Pos feet,
     float reach,
-    float *height)
+    float *height,
+    b3BodyId *body)
 {
     const float radii[2] = { BOX_MOVER_PROBE, m->capsule.radius * 0.5f };
     bool result = false;
@@ -196,9 +211,10 @@ static bool box_mover_ground(
         float length = m->capsule.center1.y - radii[i] + reach;
         b3ShapeProxy ball = { &m->capsule.center1, 1, radii[i] };
         b3World_CastShape(m->world, feet, &ball, (b3Vec3){ 0, -length, 0 },
-            b3DefaultQueryFilter(), box_mover_hit, &ground);
+            box_physics_solid_filter(), box_mover_hit, &ground);
         result = ground.hit && ground.up >= BOX_CONTROLLER_WALKABLE;
         *height = result ? b3SubPos(ground.point, feet).y : 0;
+        *body = ground.body;
     }
 
     return result;
@@ -237,6 +253,23 @@ static void box_mover_push(
     }
 }
 
+/** Get the entity whose body a move stands on.
+ *
+ * @param world The world
+ * @param m The move
+ * @param body The body
+ * @return The entity, for what stands still in a sector the mover that carries it, 0 for none
+ */
+static ecs_entity_t box_mover_entity(
+    const ecs_world_t *world,
+    const box_mover_t *m,
+    b3BodyId body)
+{
+    ecs_entity_t low = (ecs_entity_t)(uintptr_t)b3Body_GetUserData(body);
+
+    return low ? ecs_get_alive(world, low) : m->space.mover;
+}
+
 /** Tell what a move touched.
  *
  * @param m The move
@@ -251,8 +284,9 @@ static void box_mover_wall(
         b3Vec3 n = m->touched[i].plane.normal;
         bool steep = n.y >= 0 && n.y < BOX_CONTROLLER_WALKABLE;
         if (steep && (!hit->steep || n.y > hit->wall[1])) {
+            b3Vec3 wall = b3RotateVector(m->space.frame.q, n);
             hit->steep = true;
-            glm_vec3_copy((vec3){ n.x, n.y, n.z }, hit->wall);
+            glm_vec3_copy((vec3){ wall.x, wall.y, wall.z }, hit->wall);
         }
     }
 }
@@ -264,7 +298,7 @@ bool box_controller_mover_used(
     const PhysicsState *state = body->physics && body->radius > 0 ?
         ecs_singleton_get(world, PhysicsState) : NULL;
 
-    return state && b3World_IsValid(state->world);
+    return state && state->used;
 }
 
 bool box_controller_mover_move(
@@ -279,15 +313,16 @@ bool box_controller_mover_move(
         glm_vec3_zero(velocity);
     }
 
-    b3Pos start = { feet->x, feet->y, feet->z };
-    b3Vec3 v = { velocity[0], velocity[1], velocity[2] };
+    box_mover_t m;
+    b3Pos start = box_mover_init(world, body, feet, &m);
+    b3Vec3 v = b3InvRotateVector(m.space.frame.q,
+        (b3Vec3){ velocity[0], velocity[1], velocity[2] });
     b3Vec3 motion = b3MulSV(dt, v), moved = b3Vec3_zero;
-    b3QueryFilter filter = b3DefaultQueryFilter();
+    b3QueryFilter filter = box_physics_solid_filter();
+    float rise = v.y;
     bool finite = isfinite(motion.x + motion.y + motion.z);
     bool done = !finite;
     b3Pos at = start;
-    box_mover_t m;
-    box_mover_init(world, body, &m);
     ecs_os_zeromem(hit);
     for (int32_t i = 0; i < BOX_MOVER_ITERATIONS && !done; i ++) {
         at = b3OffsetPos(start, moved);
@@ -301,32 +336,40 @@ bool box_controller_mover_move(
     }
 
     if (finite) {
-        float height;
-        bool falls = body->upright && v.y <= 0;
+        float height = 0;
+        b3BodyId ground = m.count ? m.bodies[0] : b3_nullBodyId;
+        bool falls = body->upright && velocity[1] <= 0;
         box_mover_push(&m, at, v, dt);
         box_mover_wall(&m, hit);
         v = b3ClipVector(v, m.planes, m.count);
-        v.y = fminf(v.y, fmaxf(velocity[1], 0));
+        v.y = fminf(v.y, fmaxf(rise, 0));
         at = b3OffsetPos(start, moved);
-        hit->grounded = falls &&
-            box_mover_ground(&m, at, body->probe + BOX_MOVER_SKIN, &height);
+        hit->grounded = (falls || body->afloat) &&
+            box_mover_ground(&m, at, body->probe + BOX_MOVER_SKIN, &height, &ground) &&
+            (falls || height > BOX_MOVER_SKIN);
         if (hit->grounded) {
             b3Vec3 up = { 0, height, 0 };
             float room = b3World_CastMover(m.world, at, &m.capsule, up, filter, box_mover_filter,
                 &m);
-            moved = room < 1 && height > 0 ? b3Vec3_zero : b3Add(moved, up);
+            float run = hypotf(moved.x, moved.z);
+            height = room < 1 && height > 0 ? 0 : height;
+            moved = room < 1 && up.y > 0 ? b3Vec3_zero : b3Add(moved, up);
+            hit->stepped = fmaxf(height - run * BOX_MOVER_SLOPE, 0);
+            hit->dropped = fmaxf(-height, 0);
         } else if (falls && motion.y < 0 && moved.y > motion.y * 0.5f) {
             hit->grounded = true;
         }
 
+        hit->ground = hit->grounded && b3Body_IsValid(ground) ?
+            box_mover_entity(world, &m, ground) : 0;
         v.y = hit->grounded ? 0 : v.y;
-        glm_vec3_copy((vec3){ v.x, v.y, v.z }, velocity);
+        v = b3RotateVector(m.space.frame.q, v);
+        glm_vec3_copy((vec3){ v.x, hit->grounded ? 0 : v.y, v.z }, velocity);
     }
 
     bool result = b3Length(moved) >= BOX_MOVER_EPS;
     if (result) {
-        at = b3OffsetPos(start, moved);
-        *feet = (Position){ at.x, at.y, at.z };
+        *feet = box_mover_space_leave(&m.space, b3OffsetPos(start, moved));
     }
 
     return result;
@@ -349,29 +392,28 @@ static bool box_mover_overlap(
 }
 
 bool box_controller_mover_fits(
-    const ecs_world_t *world,
+    ecs_world_t *world,
     const box_controller_body_t *body,
     const Position *feet)
 {
     box_mover_t m;
-    box_mover_init(world, body, &m);
+    b3Pos at = box_mover_init(world, body, feet, &m);
     b3ShapeProxy proxy = { &m.capsule.center1, 2, fmaxf(body->radius - BOX_MOVER_FIT, 0) };
-    b3World_OverlapShape(m.world, (b3Pos){ feet->x, feet->y, feet->z }, &proxy,
-        b3DefaultQueryFilter(), box_mover_overlap, &m);
+    b3World_OverlapShape(m.world, at, &proxy, box_physics_solid_filter(), box_mover_overlap, &m);
 
     return m.count == 0;
 }
 
 bool box_controller_mover_ground_below(
-    const ecs_world_t *world,
+    ecs_world_t *world,
     const box_controller_body_t *body,
     const Position *feet)
 {
     box_mover_t m;
-    box_mover_init(world, body, &m);
-    b3Pos from = { feet->x, feet->y + (double)m.capsule.center1.y, feet->z };
+    b3Pos at = box_mover_init(world, body, feet, &m);
+    b3Pos from = b3OffsetPos(at, m.capsule.center1);
 
     return ecs_singleton_get(world, PhysicsState)->waiting ||
         b3World_CastRayClosest(m.world, from, (b3Vec3){ 0, -BOX_MOVER_DEPTH, 0 },
-            b3DefaultQueryFilter()).hit;
+            box_physics_solid_filter()).hit;
 }

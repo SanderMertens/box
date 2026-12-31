@@ -113,9 +113,20 @@ typedef struct BoxCutTable {
     ecs_vec_t masks;            /**< Retained projection masks */
     ecs_vec_t pages;            /**< Change revisions by page */
     uint64_t revision;          /**< Revision of the published table */
+    struct box_cut_scan_t *scan; /**< State of the collection, owned by CollectCuts */
 } BoxCutTable;
 
 extern ECS_COMPONENT_DECLARE(BoxCutTable);
+
+/** Collect the cutouts below an entity again, whose Position or Rotation was written without an
+ * event, as those of a RigidBody are.
+ *
+ * @param w The world
+ * @param e The entity that moved
+ */
+void box_cut_moved(
+    const ecs_world_t *w,
+    ecs_entity_t e);
 
 /** Test whether a point has been cut out of a target.
  *
@@ -300,6 +311,20 @@ void box_mesh_cache_unhold(
  */
 uint64_t box_mesh_cache_releases(
     const box_mesh_cache_t *cache);
+
+/** Move the baked meshes of a cache of another world that this cache does not have into it, so
+ * that shapes of the same key find them instead of baking them again. The other cache keeps its
+ * entries, without their meshes: nothing may draw or measure them any more.
+ *
+ * @param cache The cache
+ * @param from The cache of the other world, whose shapes are registered in this one too
+ * @param handles Vector of uint32_t the moved handles are appended to; the caller releases each
+ * @return Number of meshes moved
+ */
+int32_t box_mesh_cache_adopt(
+    box_mesh_cache_t *cache,
+    box_mesh_cache_t *from,
+    ecs_vec_t *handles);
 
 /** Get the number of references to a mesh that are not holds: the shapes that use it.
  *

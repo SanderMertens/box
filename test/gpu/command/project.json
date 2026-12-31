@@ -37,6 +37,35 @@
                     "gpu_render_isolated",
                     "http_resource"
                 ]
+            },
+            {
+                "id": "Portal",
+                "testcases": [
+                    "status_follows_camera",
+                    "freeze_keeps_traversal",
+                    "freeze_draws_frustum",
+                    "freeze_draws_unseen_sectors",
+                    "freeze_ignores_doors",
+                    "commands_use_window_view",
+                    "freeze_without_culling",
+                    "freeze_keeps_lights_of_unseen_sectors_off",
+                    "owned_shape_hidden_when_sector_unseen",
+                    "unseen_sector_skips_batch",
+                    "sunless_sector_skips_casters",
+                    "unseen_outdoors_skips_sky",
+                    "unseen_outdoors_keeps_aerial_sky",
+
+                    "lines_are_drawn",
+                    "lines_without_culling",
+                    "sectors_and_occluders_are_drawn",
+                    "capture_keeps_water_out_of_rooms",
+                    "bare_camera_capture_keeps_water_out_of_rooms",
+                    "outdoors_drawn_only_through_portal",
+                    "outdoors_drawn_only_through_portal_lit",
+                    "room_shape_covers_portal",
+                    "outdoors_through_two_levels",
+                    "window_frame_seen_through_door"
+                ]
             }
         ]
     }

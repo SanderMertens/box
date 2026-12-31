@@ -271,6 +271,21 @@ box_render_surface_t* box_draws_slot_surface(
     box_draw_batch_t *b,
     int32_t slot);
 
+/** Find the batches of 2D shapes no view of the frame draws, as none sees the sectors that own
+ * them. Shadows, reflections and captures draw no 2D shapes. Runs after the views were extracted.
+ *
+ * box_draws_send sends such a batch only once a view sees it, and whole then: its old run may be
+ * handed out again meanwhile.
+ *
+ * @param world The world
+ * @param d The state
+ * @param p The packet
+ */
+void box_draws_sight(
+    ecs_world_t *world,
+    box_render_draws_t *d,
+    const box_render_packet_t *p);
+
 /** Send the batches of the frame: meshes, instance pages, uploads and scatters.
  *
  * The texture entities of a batch resolve to the handles of the images the backend has.
@@ -358,6 +373,24 @@ bool box_draws_screen_bounds(
     const box_render_view_t *v,
     int32_t slot,
     float *out);
+
+/** Get the view depth of the farthest point of the world box of an instance.
+ *
+ * shortcut: a blended shape below a Water sorts after it and draws over it, sort such pairs by the
+ * side of the water plane when a scene looks down at glass under water.
+ *
+ * @param d The state, during a send
+ * @param b The batch of the instance, with local bounds
+ * @param v The view
+ * @param t The world transform of the instance
+ * @return The view space z, smaller is farther. For a Water the eye is lower than, which draws
+ * after all it is in front of, box_render_view_t.window_depth outdoors and 0 in a sector
+ */
+float box_draws_far_depth(
+    const box_render_draws_t *d,
+    const box_draw_batch_t *b,
+    const box_render_view_t *v,
+    const box_render_transform_t *t);
 
 /** A planet whose blended instances may be layers around its ground, and the local bounds of
  * the instances of a batch (box_draws_layer_of) */

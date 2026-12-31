@@ -443,6 +443,9 @@ static void box_gpu_bake_jobs(
  * @param b The capture state
  * @param packet The packet
  * @param scene Scene of the captures
+ * @param carried Whether the faces draw the carried batches, not the static ones
+ * @param sector Index of the sector whose carried batches the faces draw, -1 for every one
+ * @param place The sectors the faces show
  * @param chunk Probes per chunk
  */
 static void box_gpu_bake_draws(
@@ -450,17 +453,25 @@ static void box_gpu_bake_draws(
     box_gpu_bake_t *b,
     const box_render_packet_t *packet,
     ecs_entity_t scene,
+    bool carried,
+    int32_t sector,
+    const box_render_place_t *place,
     int32_t chunk)
 {
-    int32_t i, d, count = ecs_vec_count(&packet->batches);
+    box_gpu_cull_desc_t shown = {0};
+    int32_t i, count = ecs_vec_count(&packet->batches);
     bool grown = false;
     ecs_vec_clear(&b->draws);
     ecs_vec_clear(&b->list_data);
     b->stride = 0;
     b->chunk = chunk;
+    box_gpu_cull_desc_place(&shown, packet, place);
     for (i = 0; i < count; i ++) {
         const box_render_batch_t *rb = ecs_vec_get_t(&packet->batches, box_render_batch_t, i);
-        if (box_gpu_cull_capture_draws(gpu, rb, scene, -1)) {
+        bool draws = carried
+            ? box_gpu_cull_carried_draws(gpu, rb, scene, sector)
+            : box_gpu_cull_capture_draws(gpu, rb, scene, -1);
+        if (draws && !box_gpu_cull_sunless(rb, &shown)) {
             const box_gpu_batch_t *r = box_gpu_batch_at(gpu, i);
             const box_gpu_mesh_t *m = r->mesh;
             *ecs_vec_append_t(NULL, &b->draws, box_gpu_bake_draw_t) = (box_gpu_bake_draw_t){
@@ -647,7 +658,7 @@ static void box_gpu_bake_atlas(
         .aspect = WGPUTextureAspect_All
     });
     b->depth_read = wgpuTextureCreateView(b->depth, &(WGPUTextureViewDescriptor){
-        .format = BOX_GPU_DEPTH_FORMAT,
+        .format = WGPUTextureFormat_Undefined,
         .dimension = WGPUTextureViewDimension_2D,
         .mipLevelCount = 1,
         .arrayLayerCount = 1,
@@ -662,7 +673,8 @@ done:
 /** Write the uniforms of a face of a probe.
  *
  * The sun is shadowed by the capture cascade, which ends beyond every capture. The point and
- * spot lights are one cluster that lists them all, see box_gpu_bake_lights.
+ * spot lights are one cluster that lists them all, see box_gpu_bake_lights. A turned probe
+ * looks along its axes.
  *
  * @param gpu The backend
  * @param b The capture state
@@ -671,6 +683,7 @@ done:
  * @param probe The probe
  * @param slot Slot of the face
  * @param cascade The capture cascade, NULL without a sun
+ * @param carried Whether the faces shade with a sector grid that covers every fragment
  */
 static void box_gpu_bake_face(
     box_gpu_t *gpu,
@@ -679,17 +692,25 @@ static void box_gpu_bake_face(
     box_render_view_t *rv,
     const box_render_probe_capture_t *probe,
     int32_t slot,
-    const box_render_cascade_t *cascade)
+    const box_render_cascade_t *cascade,
+    bool carried)
 {
     const float (*face)[3] = box_gpu_bake_faces[slot % 6];
     box_gpu_view_uniforms_t *u = (box_gpu_view_uniforms_t*)ecs_vec_get_t(
         &b->view_data, uint8_t, slot * BOX_GPU_VIEW_STRIDE);
-    vec3 eye, center;
+    vec3 eye, center, forward, up;
+    mat3 axes = GLM_MAT3_IDENTITY_INIT;
     mat4 proj;
     float edge = (float)size;
+    if (probe->turned) {
+        glm_mat3_copy(ECS_CONST_CAST(vec3*, probe->axes), axes);
+    }
+
+    glm_mat3_mulv(axes, ECS_CONST_CAST(float*, face[0]), forward);
+    glm_mat3_mulv(axes, ECS_CONST_CAST(float*, face[1]), up);
     glm_vec3_copy(ECS_CONST_CAST(float*, probe->position), eye);
-    glm_vec3_add(eye, ECS_CONST_CAST(float*, face[0]), center);
-    glm_lookat(eye, center, ECS_CONST_CAST(float*, face[1]), rv->view_matrix);
+    glm_vec3_add(eye, forward, center);
+    glm_lookat(eye, center, up, rv->view_matrix);
     box_camera_projection(&rv->camera_data, edge, edge, proj);
     ecs_os_memset_t(u, 0, box_gpu_view_uniforms_t);
     glm_mat4_mul(proj, rv->view_matrix, u->view_proj);
@@ -698,6 +719,7 @@ static void box_gpu_bake_face(
     glm_vec3_copy(eye, u->camera);
     u->camera[3] = 1;
     u->reflection[1] = 1;
+    u->reflection[2] = carried ? 1u : 0u;
     u->viewport[0] = edge;
     u->viewport[1] = edge;
     u->viewport[2] = 1.0f / edge;
@@ -953,7 +975,9 @@ static void box_gpu_bake_faces_render(
         .view = s->depth_view,
         .depthLoadOp = WGPULoadOp_Clear,
         .depthStoreOp = WGPUStoreOp_Store,
-        .depthClearValue = 0.0f
+        .depthClearValue = 0.0f,
+        .stencilLoadOp = WGPULoadOp_Clear,
+        .stencilStoreOp = WGPUStoreOp_Discard
     };
     box_gpu_bake_bundles(gpu, b, s, rv, shadow, ambient, faces);
     for (d = 0; d < ecs_vec_count(&b->draws); d ++) {
@@ -1021,6 +1045,10 @@ static void box_gpu_bake_params(
     for (i = 0; i < count; i ++) {
         params.probes[i] = probes[i].index;
         glm_vec3_copy(ECS_CONST_CAST(float*, probes[i].position), params.positions[i]);
+        params.lights[2] |= probes[i].turned ? 1u : 0u;
+        glm_vec3_copy(ECS_CONST_CAST(float*, probes[i].axes[0]), params.axes[i * 3]);
+        glm_vec3_copy(ECS_CONST_CAST(float*, probes[i].axes[1]), params.axes[i * 3 + 1]);
+        glm_vec3_copy(ECS_CONST_CAST(float*, probes[i].axes[2]), params.axes[i * 3 + 2]);
     }
 
     box_gpu_queue_write_buffer(gpu->queue, b->params, 0, &params, sizeof(params));
@@ -1138,8 +1166,7 @@ static void box_gpu_bake_project(
 }
 
 /** Record the store of the faces of a chunk of reflection captures into their cubemap slots,
- * the prefilter of their mips and the projection onto their SH, and report the probes it
- * stored.
+ * the prefilter of their mips and the projection onto their SH, and report those it stored.
  *
  * @param gpu The backend
  * @param b The capture state
@@ -1202,6 +1229,7 @@ done:
  *
  * @param packet The packet
  * @param scene Scene of the captures
+ * @param carried Whether the captures draw the carried batches, not the static ones
  * @param size Face edge of the captures in texels
  * @param count Probes of the batch
  * @return Probes per chunk, at least 1
@@ -1209,6 +1237,7 @@ done:
 static int32_t box_gpu_bake_chunk(
     const box_render_packet_t *packet,
     ecs_entity_t scene,
+    bool carried,
     int32_t size,
     int32_t count)
 {
@@ -1220,7 +1249,7 @@ static int32_t box_gpu_bake_chunk(
 
     for (i = 0; i < ecs_vec_count(&packet->batches); i ++) {
         const box_render_batch_t *b = ecs_vec_get_t(&packet->batches, box_render_batch_t, i);
-        if (b->scene == scene && b->bake && b->view == -1) {
+        if (b->scene == scene && (carried ? b->carried : b->bake) && b->view == -1) {
             instances += b->instance_count;
         }
     }
@@ -1298,14 +1327,15 @@ static void box_gpu_bake_chunk_capture(
 
     ecs_vec_set_count_t(NULL, &b->view_data, uint8_t, faces * BOX_GPU_VIEW_STRIDE);
     for (i = 0; i < faces; i ++) {
-        box_gpu_bake_face(gpu, b, pass->size, &pass->rv, &probes[i / 6], i, cascade);
+        box_gpu_bake_face(gpu, b, pass->size, &pass->rv, &probes[i / 6], i, cascade,
+            pass->carried);
     }
 
     box_gpu_bake_lights(gpu, b, ecs_vec_first(&b->view_data));
     box_gpu_bake_params(gpu, b, pass, probes, count);
     if (caster) {
         box_gpu_cull_reset(gpu);
-        box_gpu_cull_capture_cascade_add(gpu, packet, pass->scene,
+        box_gpu_cull_capture_cascade_add(gpu, packet, pass->scene, &pass->place,
             ECS_CONST_CAST(vec4*, cascade->matrix));
         box_gpu_cull_upload(gpu);
     }
@@ -1416,7 +1446,14 @@ static void box_gpu_bake_pass_probes(
     out->spacing = out->volume ? out->volume->spacing : 1.0f;
     out->probes = ecs_vec_get_t(&packet->probes, box_render_probe_capture_t, batch->first);
     out->count = batch->count;
-    if (out->volume) {
+    out->carried = batch->sector;
+    out->sector = batch->sector ? batch->sector_index : -1;
+    out->place = batch->place;
+    if (out->volume && batch->sector) {
+        out->ambient = batch->source == BOX_RENDER_BAKE_BLACK
+            ? gpu->probe_volumes->none->group[0]
+            : box_gpu_volume_pair(gpu, NULL, 0, out->volume, (uint32_t)batch->source);
+    } else if (out->volume) {
         out->ambient = batch->source == BOX_RENDER_BAKE_BLACK
             ? gpu->probe_volumes->none->group[0]
             : out->volume->group[batch->source];
@@ -1460,9 +1497,16 @@ static void box_gpu_bake_pass_reflect(
     out->spacing = 1.0f;
     out->probes = ecs_vec_get_t(&packet->probes, box_render_probe_capture_t, batch->first);
     out->count = batch->count;
+    out->carried = batch->carried;
+    out->sector = -1;
+    out->place = batch->place;
     out->ambient = volume && batch->volume_buffer < 2
         ? volume->group[batch->volume_buffer]
         : gpu->probe_volumes->none->group[0];
+    if (volume && batch->carried) {
+        out->ambient = box_gpu_volume_pair(gpu, NULL, 0, volume, batch->volume_buffer);
+    }
+
     glm_vec4_copy(ECS_CONST_CAST(float*, batch->lights.ambient_sky), out->sky);
     glm_vec4_copy(ECS_CONST_CAST(float*, batch->lights.ambient_ground), out->ground);
     out->environment = box_gpu_bake_environment(gpu, batch->environment);
@@ -1503,7 +1547,7 @@ static void box_gpu_bake_bounds_check(
     const box_gpu_bake_pass_t *pass)
 {
     const box_render_bake_batch_t *batch = pass->bake;
-    bool same = batch && b->bounds_volume == batch->volume &&
+    bool same = batch && !pass->carried && b->bounds_volume == batch->volume &&
         b->bounds_generation == batch->generation &&
         box_gpu_bake_vec_equal(&b->bounds_jobs, &b->job_data, ECS_SIZEOF(box_gpu_bake_job_t)) &&
         box_gpu_bake_vec_equal(&b->bounds_lists, &b->list_data, ECS_SIZEOF(uint32_t));
@@ -1590,7 +1634,8 @@ static void box_gpu_bake_batch(
     bool last)
 {
     WGPUTextureView kept = box_gpu_bake_shadow_kept(b, pass), shadow = kept;
-    int32_t first, chunk = box_gpu_bake_chunk(packet, pass->scene, pass->size, pass->count);
+    int32_t first, chunk = box_gpu_bake_chunk(packet, pass->scene, pass->carried, pass->size,
+        pass->count);
     if (pass->cube) {
         int32_t layers = gpu->device_info.texture_layers > 0
             ? gpu->device_info.texture_layers
@@ -1599,7 +1644,8 @@ static void box_gpu_bake_batch(
     }
 
     box_gpu_bake_atlas(gpu, &b->sets[pass->kind], pass->size, chunk);
-    box_gpu_bake_draws(gpu, b, packet, pass->scene, chunk);
+    box_gpu_bake_draws(gpu, b, packet, pass->scene, pass->carried, pass->sector, &pass->place,
+        chunk);
     box_gpu_bake_bounds_check(b, pass);
     for (first = 0; first < pass->count; first += chunk) {
         int32_t count = pass->count - first < chunk ? pass->count - first : chunk;
@@ -1615,6 +1661,11 @@ void box_gpu_bake_fini(
 {
     if (gpu->bake) {
         box_gpu_bake_t *b = gpu->bake;
+#ifndef __EMSCRIPTEN__
+        if (gpu->device) {
+            wgpuDevicePoll(gpu->device, true, NULL);
+        }
+#endif
         ecs_os_mutex_lock(gpu->lock);
         gpu->bake = NULL;
         ecs_os_mutex_unlock(gpu->lock);

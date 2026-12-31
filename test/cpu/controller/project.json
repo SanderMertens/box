@@ -10,7 +10,9 @@
     "lang.c": {
         "include": [
             "../../../src/texture",
-            "../../../src/terrain"
+            "../../../src/terrain",
+            "../../../src/spatial",
+            "../../../src/portal"
         ]
     },
     "test": {
@@ -101,7 +103,7 @@
                     "run_crouched",
                     "fly_toggle",
                     "fly_no_gravity",
-                    "fly_up_down",
+                    "fly_along_view",
                     "fly_moves_like_camera",
                     "fly_speed_boost",
                     "fly_exit_falls",
@@ -201,13 +203,88 @@
                 ]
             },
             {
+                "id": "Ride",
+                "testcases": [
+                    "deck_carries",
+                    "deck_turns",
+                    "ground_stays",
+                    "off_deck_drops_carrier",
+                    "bulwark_keeps_floor",
+                    "deck_heaves",
+                    "wall_keeps_place",
+                    "plate_keeps_place",
+                    "plate_in_group_keeps_place",
+                    "deck_turns_walk"
+                ]
+            },
+            {
+                "id": "Walker",
+                "testcases": [
+                    "high_step",
+                    "step_eases",
+                    "high_step_needs_step",
+                    "short_treads",
+                    "ladder_climb",
+                    "ladder_down",
+                    "ladder_needs_climbable",
+                    "ladder_top_walks",
+                    "ladder_top_steps_off",
+                    "ladder_framed_top_steps_off",
+                    "ladder_on_ship",
+                    "ladder_on_heeled_ship",
+                    "ladder_holds_on_pitching_ship",
+                    "swim_floats",
+                    "swim_speed",
+                    "swim_dives",
+                    "swim_climb_out",
+                    "covered_water_dry",
+                    "shore_walks_dry",
+                    "rail_holds",
+                    "door_holds",
+                    "sill_rolls",
+                    "triangle_ramp",
+                    "run"
+                ]
+            },
+            {
+                "id": "RouteFollower",
+                "testcases": [
+                    "cruises_and_docks",
+                    "cruises_at_few_frames",
+                    "quay_ahead_stops",
+                    "driver_steers_and_lets_go",
+                    "helm_on_the_grab_key",
+                    "walker_rides",
+                    "hold_stays_dry",
+                    "volume_alone_stays_dry",
+                    "invalid_route_stays",
+                    "flies_and_hovers",
+                    "turns_away_from_a_wall"
+                ]
+            },
+            {
                 "id": "TerrainWalk",
                 "testcases": [
                     "walks_up_slope",
                     "stops_at_cliff",
                     "climbs_cliff",
                     "lands_on_terrain",
-                    "camera_collides"
+                    "camera_collides",
+                    "waits_for_heights",
+                    "room_below",
+                    "ray_of_sector_skips"
+                ]
+            },
+            {
+                "id": "SectorWalk",
+                "testcases": [
+                    "outdoor_box_ignored_inside",
+                    "sector_box_ignored_outside",
+                    "sector_box_blocks_inside",
+                    "portal_box_blocks_both_sides",
+                    "changes_room",
+                    "swims_under_a_ceiling",
+                    "sea_over_a_room_dry"
                 ]
             }
         ]

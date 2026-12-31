@@ -8,6 +8,51 @@
 
 #include <box.h>
 #include <bake_test.h>
+
+#ifdef _WIN32
+/** Why the cases are skipped on Windows: they walk folders with dirent under /tmp */
+#define TGF_POSIX_ONLY ("15 Dec 2026, dirent and /tmp paths only")
+
+void TextureGraphFiles_writes_images(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+
+void TextureGraphFiles_reads_images(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+
+void TextureGraphFiles_script_change_removes_images(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+
+void TextureGraphFiles_disabled_writes_nothing(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+
+void TextureGraphFiles_animated_not_written(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+
+void TextureGraphFiles_preview_evaluates_read_image(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+
+void TextureGraphFiles_graph_edit_keeps_other_images(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+
+void TextureGraphFiles_unrelated_edit_keeps_images(void)
+{
+    test_quarantine(TGF_POSIX_ONLY);
+}
+#else
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
@@ -803,3 +848,4 @@ void TextureGraphFiles_preview_evaluates_read_image(void)
     remove(script);
     rmdir(dir);
 }
+#endif

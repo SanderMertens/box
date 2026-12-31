@@ -21,6 +21,9 @@
 #include "packet_terrain.h"
 #include "gpu_terrain.h"
 #include "gpu_texture.h"
+#include "gpu_portal_stencil.h"
+#include "portal_marks.h"
+
 #include <math.h>
 #include <stdlib.h>
 
@@ -448,21 +451,25 @@ bool box_gpu_grass_pipelines(
  *
  * @param gpu The backend
  * @param format Format of the color target
+ * @param portal Whether it tests the portal region of the stencil
  * @return The pipeline, NULL without a draw shader or while it is created
  */
 static WGPURenderPipeline box_gpu_grass_draw_pipeline(
     box_gpu_t *gpu,
-    WGPUTextureFormat format)
+    WGPUTextureFormat format,
+    bool portal)
 {
-    return box_gpu_pipeline_set_get(gpu, &gpu->grass->draws, 0, &(box_gpu_pass_desc_t){
-        .shader = BOX_RENDER_SHADER_GRASS,
-        .groups = gpu->grass->draw_pipeline_layout,
-        .format = format,
-        .depth = WGPUCompareFunction_Greater,
-        .depth_write = true,
-        .cull = WGPUCullMode_None,
-        .topology = WGPUPrimitiveTopology_TriangleStrip
-    });
+    return box_gpu_pipeline_set_get(gpu, &gpu->grass->draws, portal ? 1u : 0u,
+        &(box_gpu_pass_desc_t){
+            .shader = BOX_RENDER_SHADER_GRASS,
+            .groups = gpu->grass->draw_pipeline_layout,
+            .format = format,
+            .depth = WGPUCompareFunction_Greater,
+            .depth_write = true,
+            .cull = WGPUCullMode_None,
+            .portal = portal,
+            .topology = WGPUPrimitiveTopology_TriangleStrip
+        });
 }
 
 bool box_gpu_grass_drawn(
@@ -474,8 +481,10 @@ bool box_gpu_grass_drawn(
     bool result = false;
     int32_t i, count = ecs_vec_count(&packet->grasses);
     if (!s || !s->active || !v->lights.enabled || v->impostor ||
-        v->debug.wireframe == WireframeOnly || !box_camera_has_depth(&v->camera_data))
+        v->debug.wireframe == WireframeOnly || !box_camera_has_depth(&v->camera_data) ||
+        !box_render_portal_outdoors(v))
     {
+
         goto done;
     }
 
@@ -607,7 +616,7 @@ void box_gpu_grass_record(
             continue;
         }
 
-        box_gpu_grass_cache_t *c = box_gpu_grass_cache(gpu, s, e, v->view);
+        box_gpu_grass_cache_t *c = box_gpu_grass_cache(gpu, s, e, v->key);
         if (!pass) {
             pass = box_gpu_grass_pass(gpu, encoder);
         }
@@ -653,7 +662,7 @@ void box_gpu_grass_record_late(
     ecs_map_iter_t it = ecs_map_iter(&s->entities);
     while (ecs_map_next(&it)) {
         box_gpu_grass_entity_t *e = ecs_map_ptr(&it);
-        box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->view);
+        box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->key);
         if (e->frame != packet->frame || e->grass.scene != v->scene || !c ||
             c->prepared != s->recording)
         {
@@ -712,7 +721,8 @@ bool box_gpu_grass_draw(
     const box_render_packet_t *packet,
     const box_render_view_t *v,
     WGPUTextureFormat format,
-    int32_t phase)
+    int32_t phase,
+    bool portal)
 {
     box_gpu_grass_t *s = gpu->grass;
     WGPURenderPipeline pipeline = NULL;
@@ -721,7 +731,7 @@ bool box_gpu_grass_draw(
         goto done;
     }
 
-    pipeline = box_gpu_grass_draw_pipeline(gpu, format);
+    pipeline = box_gpu_grass_draw_pipeline(gpu, format, portal);
     if (!pipeline) {
         goto done;
     }
@@ -729,7 +739,7 @@ bool box_gpu_grass_draw(
     ecs_map_iter_t it = ecs_map_iter(&s->entities);
     while (ecs_map_next(&it)) {
         box_gpu_grass_entity_t *e = ecs_map_ptr(&it);
-        const box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->view);
+        const box_gpu_grass_cache_t *c = box_gpu_grass_cache_find(e, v->key);
         if (!c || c->recorded != s->recording || !c->recorded || !c->draw_group.group ||
             (phase != BOX_GPU_GRASS_ALL && c->late != (phase == BOX_GPU_GRASS_LATE)))
         {

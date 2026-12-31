@@ -78,7 +78,10 @@ struct box_gpu_snapshot_t {
     WGPUTexture glass;              /**< Depth of the nearest transmissive surfaces over the
                                      *   opaque depth, which splits the fog volumes of a view;
                                      *   NULL until a view with fog volumes needs it */
-    WGPUTextureView glass_view;     /**< View of the glass depth */
+    WGPUTextureView glass_view;     /**< Depth and stencil view of the glass depth, which the
+                                     *   transmissive draws write */
+    WGPUTextureView glass_sample;   /**< Depth aspect view of the glass depth, which the fog
+                                     *   volumes sample */
 };
 
 struct box_gpu_transmission_t {
@@ -368,6 +371,7 @@ static void box_gpu_snapshot_free(
     wgpuTextureRelease(s->depth);
     if (s->glass) {
         wgpuTextureViewRelease(s->glass_view);
+        wgpuTextureViewRelease(s->glass_sample);
         wgpuTextureRelease(s->glass);
     }
 
@@ -544,7 +548,8 @@ WGPUTextureView box_gpu_transmission_glass(
     box_gpu_t *gpu,
     box_gpu_snapshot_t *s,
     WGPUCommandEncoder encoder,
-    WGPUTexture depth)
+    WGPUTexture depth,
+    WGPUTextureView *attachment)
 {
     if (!s->glass) {
         s->glass = wgpuDeviceCreateTexture(gpu->device, &(WGPUTextureDescriptor){
@@ -557,6 +562,7 @@ WGPUTextureView box_gpu_transmission_glass(
             .sampleCount = 1
         });
         s->glass_view = wgpuTextureCreateView(s->glass, NULL);
+        s->glass_sample = box_gpu_depth_sample_view(s->glass);
     }
 
     box_gpu_encoder_copy_texture(encoder,
@@ -564,7 +570,9 @@ WGPUTextureView box_gpu_transmission_glass(
         &(WGPUTexelCopyTextureInfo){ .texture = s->glass, .aspect = WGPUTextureAspect_All },
         &(WGPUExtent3D){ s->width, s->height, 1 });
 
-    return s->glass_view;
+    *attachment = s->glass_view;
+
+    return s->glass_sample;
 }
 
 void box_gpu_transmission_record(

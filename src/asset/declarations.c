@@ -9,6 +9,7 @@
  */
 
 #include "asset.h"
+#include <ctype.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "../posix.h"
@@ -140,6 +141,7 @@ static uint64_t box_asset_path_hash(
 }
 
 /** Hash the identity of a file, the same for every path of the file.
+ * On Windows, whose st_ino is always 0, the identity is the full path, case folded.
  *
  * @param located The file as it is found from the working directory
  * @return The hash, 0 when the file is missing
@@ -149,10 +151,22 @@ static uint64_t box_asset_file_id(
 {
     struct stat st;
     uint64_t result = 0;
+#ifdef _WIN32
+    char full[PATH_MAX];
+    if (located && !stat(located, &st) && realpath(located, full)) {
+        char *c;
+        for (c = full; *c; c ++) {
+            *c = *c == '/' ? '\\' : (char)tolower((unsigned char)*c);
+        }
+
+        result = box_hash_bytes(BOX_HASH_SEED, full, ecs_os_strlen(full));
+    }
+#else
     if (located && !stat(located, &st)) {
         uint64_t id[2] = { (uint64_t)st.st_dev, (uint64_t)st.st_ino };
         result = box_hash_bytes(BOX_HASH_SEED, id, ECS_SIZEOF(id));
     }
+#endif
 
     return result;
 }

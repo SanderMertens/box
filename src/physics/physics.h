@@ -8,6 +8,7 @@
 
 #include <box.h>
 #include <box3d/box3d.h>
+#include "../view/sector.h"
 
 /** Density of the air at the sea, in kilograms per cubic meter */
 #define BOX_PHYSICS_AIR (1.225f)
@@ -17,14 +18,23 @@
 
 /** Simulation of a world, a private singleton */
 typedef struct PhysicsState {
-    b3WorldId world; /**< The Box3D world, null until the first body */
-    vec3 gravity;    /**< Gravity the Box3D world has */
+    ecs_vec_t spaces;    /**< box_physics_space_t, the Box3D worlds, the first for the outdoors */
+    ecs_vec_t sectors;   /**< box_physics_sector_t, by the slots of the sector index */
+    const box_sector_index_t *index; /**< The sector index of this frame, NULL without one */
+    ecs_map_t marks;     /**< Owners of shapes that changed (box_physics_rooms_mark), a set */
+    ecs_query_t *shapes; /**< Every ShapeMesh */
+    int32_t builds;      /**< Builds of the index the sectors were given spaces for */
+    bool used;           /**< There was a body, so that changes are noticed */
+    bool senses;         /**< There was a trigger or visitor (trigger.h) */
+    vec3 gravity;        /**< Gravity the Box3D worlds have */
     ecs_query_t *wings;  /**< Every Wing */
     ecs_query_t *rotors; /**< Every Rotor */
     ecs_query_t *pilots; /**< Every RotorPilot */
     ecs_query_t *floats; /**< Every Buoyancy */
     bool missing;    /**< The ground of a Terrain was not there yet in this frame */
-    bool waiting;    /**< The last step waited for the ground of a Terrain */
+    bool waiting;    /**< The last step waited for the ground of a Terrain. shortcut: every space
+                      *   waits for one in any of them; let each wait for its own when one is loaded
+                      *   while bodies move in the others */
 } PhysicsState;
 
 extern ECS_COMPONENT_DECLARE(PhysicsState);
@@ -55,6 +65,9 @@ extern ECS_COMPONENT_DECLARE(PhysicsPilot);
 /** Box3D body of an entity, added with RigidBody */
 typedef struct PhysicsBody {
     b3BodyId id;           /**< The body, null when it has no shapes or is not built */
+    b3BodyId twin;         /**< The same on the other side of the opening that owns it, null when
+                            *   both sides are in one space */
+    int32_t spaces[2];     /**< Spaces of the body and its twin, the second -1 without one */
     ecs_vec_t meshes;      /**< b3MeshData*, the triangles its shapes refer to */
     b3HeightFieldData *field; /**< Ground of a Terrain its shape refers to, NULL for none */
     uint64_t version;      /**< box_physics_terrain_version of the ground */
@@ -74,12 +87,32 @@ typedef struct PhysicsBody {
     float shift;           /**< Seconds since its Gearbox began to shift */
     Position position;     /**< Local position the body was last given or written with */
     Rotation rotation;     /**< Local rotation the body was last given or written with */
+    float hit;             /**< Hardest hit of the frame, with BodyImpacts */
+    bool wet;              /**< It was in the water after the last step, with BodyImpacts */
+    float sinks;             /**< Speed it sank at in the last frame, for BodyImpacts */
     vec3 velocity;         /**< RigidBody.velocity as last exchanged with the body */
     vec3 angular_velocity; /**< RigidBody.angular_velocity as last exchanged with the body */
     WorldTransform world;  /**< World transform a static body was built with */
 } PhysicsBody;
 
 extern ECS_COMPONENT_DECLARE(PhysicsBody);
+
+/** Keep the hits of a step for the bodies with BodyImpacts, before the next step drops them
+ * (physics/impact.c).
+ *
+ * @param world The world
+ * @param space The Box3D world that was stepped
+ */
+void box_physics_hits_read(
+    ecs_world_t *world,
+    b3WorldId space);
+
+/** Write the hits and splashes of the frame to BodyImpacts (physics/impact.c).
+ *
+ * @param it Iterator over BodyImpacts, PhysicsBody and an optional Buoyancy
+ */
+void BoxPhysicsImpacts(
+    ecs_iter_t *it);
 
 /** Destroy the body and free its triangles and ground, which must outlive its shapes. The anchor of
  * a wheel is kept.
@@ -89,13 +122,41 @@ extern ECS_COMPONENT_DECLARE(PhysicsBody);
 void box_physics_body_clear(
     PhysicsBody *body);
 
-/** Get the pose of an entity as Box3D keeps it, from its world position, its Rotation and the
- * rotation of its parent, without scale.
+/** Move the world transform of an entity by what the step moved the dynamic body it is part of.
+ *
+ * @param world The world
+ * @param e The entity
+ * @param all Look above a body that is not dynamic too, for the one that carries it, such as a
+ *   platform that moves in a ship
+ * @param transform Its world transform before the step, written in place
+ */
+void box_physics_carry(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    bool all,
+    WorldTransform *transform);
+
+/** Get the pose of an entity in the frame of a space, from its world position, its Rotation and
+ * the rotation of its parent, without scale.
+ *
+ * @param world The world
+ * @param e The entity
+ * @param space The space
+ * @param out Receives the pose
+ * @return false when the entity has no world transform or its parent is scaled to nothing
+ */
+bool box_physics_pose_in(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    int32_t space,
+    b3WorldTransform *out);
+
+/** Get the pose of an entity as Box3D keeps it, in the frame of its first space.
  *
  * @param world The world
  * @param e The entity
  * @param out Receives the pose
- * @return false when the entity has no world transform or its parent is scaled to nothing
+ * @return As box_physics_pose_in
  */
 bool box_physics_pose(
     const ecs_world_t *world,
@@ -119,18 +180,47 @@ bool box_physics_local(
     Position *p,
     Rotation *r);
 
-/** Add the shapes of an entity and its descendants to its body.
+/** Add the shapes of an entity and its descendants to its body, without those that are only a part
+ * of a sector (room.h).
  *
  * @param world The world
  * @param e The entity
  * @param rb The RigidBody of the entity
+ * @param space The space of the Box3D body
+ * @param id The Box3D body
  * @param body The body, which keeps the triangles
  */
 void box_physics_shapes_add(
     const ecs_world_t *world,
     ecs_entity_t e,
     const RigidBody *rb,
+    int32_t space,
+    b3BodyId id,
     PhysicsBody *body);
+
+/** Get the filter of a query for what is solid, which passes the sensors of trigger.h.
+ *
+ * @return The filter
+ */
+b3QueryFilter box_physics_solid_filter(void);
+
+/** Pieces of a compound shape (compound.h) */
+struct box_physics_compound_t;
+
+/** Add the shape of an entity to a compound for a static body.
+ *
+ * @param world The world
+ * @param e The shape
+ * @param rb The RigidBody that gives it its surface
+ * @param pose World pose of the frame of the compound
+ * @param compound The compound
+ */
+void box_physics_shape_collect(
+    const ecs_world_t *world,
+    ecs_entity_t e,
+    const RigidBody *rb,
+    b3WorldTransform pose,
+    struct box_physics_compound_t *compound);
 
 /** Query tiles along an edge of the extent of a Terrain whose ground collides at the most */
 #define BOX_PHYSICS_TERRAIN_TILES (62)
@@ -175,12 +265,14 @@ b3Pos box_physics_terrain_corner(
  * @param world The world
  * @param e The terrain, with a version
  * @param def The surface where a material has no SurfaceFriction
- * @param body The body, which keeps the ground and has no shape when a height is not known
+ * @param id The Box3D body, without a shape when a height is not known
+ * @param body The body, which keeps the ground
  */
 void box_physics_terrain_add(
     const ecs_world_t *world,
     ecs_entity_t e,
     const b3ShapeDef *def,
+    b3BodyId id,
     PhysicsBody *body);
 
 /** Find the nearest ancestor of an entity with a RigidBody.

@@ -12,6 +12,7 @@
 
 #define BOX_SURFACE_IMPL
 #include "surface.h"
+#include "schedule.h"
 #include "commands.h"
 #include "../render/render.h"
 #include "../render/textures.h"
@@ -52,6 +53,7 @@ typedef struct SurfaceImpl {
     char *capture;                  /**< Path the frames are written to */
     ecs_vec_t captures;             /**< char*, files of one frame each that are written next,
                                      *   in place of the write_to_file path */
+    float schedule_wait;            /**< Seconds before a SurfaceSchedule is due again */
 } SurfaceImpl;
 
 ECS_COMPONENT_DECLARE(SurfaceImpl);
@@ -485,13 +487,15 @@ static void box_surface_clear(
  * @param s The surface
  * @param impl The engine side of the surface
  * @param state The module state
+ * @param delta_time Seconds since the last frame, for a SurfaceSchedule
  */
 static void box_surface_frame(
     ecs_world_t *world,
     ecs_entity_t e,
     const Surface *s,
     SurfaceImpl *impl,
-    box_surface_state_t *state)
+    box_surface_state_t *state,
+    float delta_time)
 {
     box_render_packet_t *p = box_render_packet(world);
     box_render_resource_op_t op = BOX_RENDER_UPDATE;
@@ -548,11 +552,19 @@ static void box_surface_frame(
         p->refresh = p->refresh > 0 ? p->refresh : desc.refresh;
     }
 
+    if (s->texture && !ecs_vec_count(&impl->captures) &&
+        !box_surface_schedule_due(world, e, p, delta_time, &impl->schedule_wait))
+    {
+        box_render_texture_target(world, s->texture, impl->handle);
+        goto done;
+    }
+
     box_surface_clear(world, s, p, clear);
     char *once = NULL;
     if (ecs_vec_count(&impl->captures)) {
         once = ecs_vec_first_t(&impl->captures, char*)[0];
         ecs_vec_remove_ordered_t(&impl->captures, char*, 0);
+        box_surface_schedule_captures(world, e, ecs_vec_count(&impl->captures));
     }
 
     box_render_target_t *target = box_render_packet_target(
@@ -657,7 +669,8 @@ static void BoxSurfaceExtract(
         SurfaceImpl *impl = ecs_field(it, SurfaceImpl, 1);
         int32_t i;
         for (i = 0; i < it->count; i ++) {
-            box_surface_frame(it->stage, it->entities[i], &s[i], &impl[i], state);
+            box_surface_frame(
+                it->stage, it->entities[i], &s[i], &impl[i], state, it->delta_time);
             windows += impl[i].window != NULL;
         }
     }
@@ -1006,6 +1019,7 @@ int box_surface_capture_frame(
     SurfaceImpl *impl = surface && path ? ecs_get_mut(world, surface, SurfaceImpl) : NULL;
     if (impl) {
         *ecs_vec_append_t(NULL, &impl->captures, char*) = ecs_os_strdup(path);
+        box_surface_schedule_captures(world, surface, ecs_vec_count(&impl->captures));
     }
 
     return impl ? 0 : -1;
@@ -1032,6 +1046,9 @@ void BoxSurfaceImport(
     });
     ecs_set_name_prefix(world, "Surface");
     ECS_META_COMPONENT(world, SurfaceStatus);
+    ECS_META_COMPONENT(world, SurfaceSchedule);
+    ECS_META_COMPONENT(world, SurfaceScheduleStatus);
+    ecs_add_id(world, ecs_id(SurfaceScheduleStatus), RuntimeState);
     ecs_add_id(world, ecs_id(SurfaceStatus), RuntimeState);
     ECS_META_COMPONENT(world, SurfaceRedrawStatus);
     ecs_add_id(world, ecs_id(SurfaceRedrawStatus), RuntimeState);

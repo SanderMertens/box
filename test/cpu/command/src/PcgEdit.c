@@ -8,7 +8,7 @@
 #include <box.h>
 #include <bake_test.h>
 #include <string.h>
-#include <unistd.h>
+#include "../../../../src/posix.h"
 #include <sys/stat.h>
 
 /** The scene of the tests: an area of trees on the plane */

@@ -243,4 +243,19 @@ void box_draws_skin(
     ecs_entity_t e,
     box_render_surface_t *out);
 
+/** Set the bake flags of a key, so captures tell static shapes (bake: opaque, not moving, in a
+ * scene whose root has LightBake or ReflectionBake) and opaque shapes a mover carries (carried,
+ * for sector grids) apart.
+ *
+ * @param world The world
+ * @param e The entity
+ * @param allowed Whether the shape can bake at all, false for 2D shapes
+ * @param key The key, its scene and blend computed
+ */
+void box_draws_key_bake(
+    ecs_world_t *world,
+    ecs_entity_t e,
+    bool allowed,
+    box_draw_key_t *key);
+
 #endif

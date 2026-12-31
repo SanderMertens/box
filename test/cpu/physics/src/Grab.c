@@ -123,6 +123,167 @@ void Grab_carries_and_puts_down(void) {
     ecs_fini(world);
 }
 
+/** Two rooms: the gate in the wall of near at z 10 leads into far through its wall at x 1010, so
+ * who walks along +z there walks along -x here */
+static const char *grab_rooms =
+    "using box.transform\n"
+    "using box.geometry\n"
+    "using box.view\n"
+    "using box.portal\n"
+    "using box.physics\n"
+    "near {\n"
+    "  Sector; AreaVolume: {shape: [{0, 0}, {10, 0}, {10, 10}, {0, 10}], height: 3}\n"
+    "  floor { Position: {5, -0.5, 5}; Box: {30, 1, 30}; RigidBody: {kind: Static} }\n"
+    "}\n"
+    "far {\n"
+    "  Sector\n"
+    "  AreaVolume: {shape: [{1000, 0}, {1010, 0}, {1010, 10}, {1000, 10}], height: 3}\n"
+    "  floor { Position: {1005, -0.5, 5}; Box: {30, 1, 30}; RigidBody: {kind: Static} }\n"
+    "}\n"
+    "exit {\n"
+    "  Position: {1010, 1.2, 5}; Portal; PortalSides: {front: far}\n"
+    "  AreaRect: {size: {2, 2.4}, normal: {1, 0, 0}}\n"
+    "}\n"
+    "gate {\n"
+    "  Position: {5, 1.2, 10}; Portal; PortalSides: {front: near}\n"
+    "  AreaRect: {size: {2, 2.4}, normal: {0, 0, 1}}; PortalLink: {portal: exit}\n"
+    "}\n";
+
+/** Walk with a crate held until both have passed the warp, and check on every frame that it is held
+ * where it was: ahead of the eye, seen through the opening while only one has passed.
+ *
+ * @param world The world
+ * @param e The controller
+ * @param crate The crate
+ * @param key The key to walk with
+ * @param far The sector they walk into
+ * @return Frames that only one of them had passed
+ */
+static int32_t grab_walk_through(
+    ecs_world_t *world,
+    ecs_entity_t e,
+    ecs_entity_t crate,
+    Key key,
+    ecs_entity_t far)
+{
+    int32_t split = 0;
+    box_input_key(world, key, true);
+    for (int32_t i = 0; i < 120; i ++) {
+        ecs_progress(world, 1.0f / 60.0f);
+        bool same = ecs_get_target(world, e, InSector, 0) ==
+            ecs_get_target(world, crate, InSector, 0);
+        const Position *eye = ecs_get(world, e, Position), *p = ecs_get(world, crate, Position);
+        test_uint(ecs_get(world, e, Grabber)->held, crate);
+        split += !same;
+        if (same) {
+            double way = hypot(p->x - eye->x, p->z - eye->z);
+            test_assert(way > 0.7 && way < 1.4);
+        }
+    }
+
+    box_input_key(world, key, false);
+    grab_frames(world, 30);
+    test_uint(ecs_get_target(world, e, InSector, 0), far);
+    test_uint(ecs_get_target(world, crate, InSector, 0), far);
+
+    return split;
+}
+
+void Grab_carries_through_a_warp(void) {
+    ecs_entity_t e;
+    ecs_world_t *world = grab_world(&e);
+    test_int(ecs_script_run(world, "rooms", grab_rooms, NULL), 0);
+    ecs_entity_t near = ecs_lookup(world, "near"), far = ecs_lookup(world, "far");
+    ecs_entity_t crate = grab_box(world, RigidBodyDynamic, (vec3){ 5, 0.2f, 5.5f },
+        (vec3){ 0.4f, 0.4f, 0.4f });
+    ecs_entity_t actors[] = { e, crate };
+    for (int32_t i = 0; i < 2; i ++) {
+        ecs_add(world, actors[i], PortalActor);
+        ecs_add_pair(world, actors[i], InSector, near);
+    }
+
+    ecs_set(world, e, Position, { 5, 1.7, 4 });
+    ecs_set(world, e, Rotation, { -0.785f, GLM_PIf, 0 });
+    grab_frames(world, 20);
+    grab_key(world, KeyG, 2);
+    test_uint(ecs_get(world, e, Grabber)->held, crate);
+    ecs_set(world, e, Rotation, { 0, GLM_PIf, 0 });
+    grab_frames(world, 30);
+
+    // The crate goes first, then backwards the carrier does
+    test_assert(grab_walk_through(world, e, crate, KeyW, far) > 5);
+    test_assert(ecs_get(world, crate, Position)->x < ecs_get(world, e, Position)->x - 0.7);
+    test_assert(grab_walk_through(world, e, crate, KeyS, near) > 5);
+    test_assert(ecs_get(world, crate, Position)->z > ecs_get(world, e, Position)->z + 0.7);
+
+    // Thrown while only the crate has passed, it flies on into the room
+    box_input_key(world, KeyW, true);
+    for (int32_t i = 0; i < 90 && ecs_get_target(world, crate, InSector, 0) == near; i ++) {
+        ecs_progress(world, 1.0f / 60.0f);
+    }
+
+    box_input_key(world, KeyW, false);
+    grab_key(world, KeyT, 20);
+    test_uint(ecs_get_target(world, e, InSector, 0), near);
+    test_uint(ecs_get(world, e, Grabber)->held, 0);
+    test_uint(ecs_get_target(world, crate, InSector, 0), far);
+    test_assert(ecs_get(world, crate, RigidBody)->velocity[0] < -3);
+    ecs_fini(world);
+}
+
+/** Throw a crate at the gate that has a wall close behind it.
+ *
+ * @param open How far the gate is open
+ * @param y Height of the crate, which is 0.6 wide
+ * @param speed Its speed when it is thrown
+ * @param at Receives the name of the room it is in after half a second, and its speed
+ */
+static void grab_throw_at_gate(
+    float open,
+    float y,
+    float speed,
+    const char **at,
+    vec3 velocity)
+{
+    ecs_entity_t e;
+    ecs_world_t *world = grab_world(&e);
+    test_int(ecs_script_run(world, "rooms", grab_rooms, NULL), 0);
+    test_int(ecs_script_run(world, "wall", "using box.transform\nusing box.geometry\n"
+        "using box.physics\nnear { wall {\n"
+        "  Position: {5, 1.5, 10.6}; Box: {10, 3, 1}; RigidBody: {kind: Static}\n"
+        "} }\n", NULL), 0);
+    ecs_entity_t near = ecs_lookup(world, "near"), far = ecs_lookup(world, "far");
+    ecs_entity_t crate = grab_box(world, RigidBodyDynamic, (vec3){ 5, y, 8 },
+        (vec3){ 0.6f, 0.6f, 0.6f });
+    ecs_add(world, crate, PortalActor);
+    ecs_add_pair(world, crate, InSector, near);
+    ecs_set(world, ecs_lookup(world, "gate"), PortalCover, { .open = open });
+    grab_frames(world, 2);
+    RigidBody *rb = ecs_get_mut(world, crate, RigidBody);
+    glm_vec3_copy((vec3){ 0, 1.5f, speed }, rb->velocity);
+    ecs_modified(world, crate, RigidBody);
+    grab_frames(world, 30);
+    *at = ecs_get_target(world, crate, InSector, 0) == far ? "far" : "near";
+    glm_vec3_copy(ECS_CONST_CAST(float*, ecs_get(world, crate, RigidBody)->velocity), velocity);
+    ecs_fini(world);
+}
+
+void Grab_throws_through_a_warp_before_a_wall(void) {
+    const char *at;
+    vec3 v;
+    grab_throw_at_gate(1, 1.2f, 9, &at, v);
+    test_str(at, "far");
+    test_assert(v[0] < -8.9f);
+
+    grab_throw_at_gate(1, 1.2f, 5, &at, v);
+    test_str(at, "far");
+    test_assert(v[0] < -4.9f);
+
+    /* The wall is there while the gate is shut */
+    grab_throw_at_gate(0, 1.2f, 9, &at, v);
+    test_str(at, "near");
+}
+
 void Grab_charge_throws_farther(void) {
     double distance[2];
     for (int32_t i = 0; i < 2; i ++) {
@@ -188,8 +349,9 @@ void Grab_shares_key_with_use(void) {
     test_uint(ecs_get(world, e, FirstPersonController)->seat, cart);
     test_uint(ecs_get(world, e, Grabber)->held, 0);
 
+    grab_frames(world, 30);
     ecs_get_mut(world, cart, DriveSeat)->look[1] = -1.5708f;
-    grab_key(world, KeyG, 2);
+    grab_key(world, KeyG, 30);
     test_uint(ecs_get(world, e, FirstPersonController)->seat, 0);
     test_uint(ecs_get(world, e, Grabber)->held, 0);
     ecs_fini(world);
@@ -303,6 +465,24 @@ void Grab_lets_go(void) {
     grab_key(world, KeyE, 2);
     test_uint(ecs_get(world, e, FirstPersonController)->seat, seat);
     test_uint(ecs_get(world, e, Grabber)->held, 0);
+
+    ecs_fini(world);
+}
+
+void Grab_heavy_stays(void) {
+    ecs_entity_t e;
+    ecs_world_t *world = grab_world(&e);
+    ecs_entity_t crate = grab_crate(world);
+
+    /* The crate has 37.5 */
+    ecs_get_mut(world, e, Grabber)->mass = 30;
+    grab_frames(world, 10);
+    grab_key(world, KeyG, 2);
+    test_uint(ecs_get(world, e, Grabber)->held, 0);
+
+    ecs_get_mut(world, e, Grabber)->mass = 40;
+    grab_key(world, KeyG, 2);
+    test_uint(ecs_get(world, e, Grabber)->held, crate);
 
     ecs_fini(world);
 }
